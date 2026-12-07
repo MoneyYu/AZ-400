@@ -6,9 +6,9 @@
 
 # AZ-400 備課指南（講師用）
 
-> **AZ-400T00-A: Design and Implement Microsoft DevOps solutions**  
-> 對象：DevOps Engineer / Platform Engineer / Azure Developer / SRE  
-> 等級：Advanced｜官方時長：4 days｜目前架構：8 個 Learning Paths、47 個 Modules  
+> **AZ-400T00-A: Design and Implement Microsoft DevOps solutions**<br/>
+> 對象：DevOps Engineer / Platform Engineer / Azure Developer / SRE<br/>
+> 等級：Advanced｜官方時長：4 days｜目前架構：8 個 Learning Paths、47 個 Modules<br/>
 > 內容確認日：2026-12-07
 
 :::warning
