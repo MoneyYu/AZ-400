@@ -3,8 +3,13 @@
 ## Architecture
 
 This is an AZ-400 course reference and collection of independent Azure teaching
-demos. `AZ-400.md` is the substantive course reference; `LAB.md` contains external
-lab instructions and troubleshooting. The root `README.md` is a title-only stub.
+demos. The root `README.md` is the HackMD-style attendee course reference and
+tracks the current eight-learning-path AZ-400T00-A structure. `AZ-400.md` is a
+preserved historical reference snapshot; do not update it as the current course
+page. `LAB.md` contains the current `mslearn-devops` entry points plus historical
+lab links and troubleshooting. `docs\teaching-guide.md` is the trainer-only
+preparation guide for the public repository and must not contain private tenant,
+subscription, credential, or internal courseware details.
 
 - `TERRAFORM\MAIN.tf` supplies the provider, variables, shared locals and resource
   group for the top-level `MOD*.tf` files. Together they provision storage, a
@@ -74,7 +79,7 @@ failing process exit code.
 
 - Course `Mxx` headings, `DEMO\Mxx` folders and Terraform `labXX` labels are
   separate numbering schemes. Match by topic, not number: `M07` denotes
-  dependency management in `AZ-400.md`, IaC in `DEMO`, and storage in Terraform.
+  dependency management in `README.md`, IaC in `DEMO`, and storage in Terraform.
 - The main stack shares `local.labXX_name`, `local.random_str` and
   `environment = local.group_name` tags. Preserve the existing
   `azurerm_resource_group.az104` resource address when editing dependent labs;
@@ -89,8 +94,18 @@ failing process exit code.
   `DEMO\TestifyZeroDowntime.ps1` is a long-running HTTP polling demo against a
   hardcoded website, not a test-suite entry point. Obtain explicit authorization
   for cloud deployments or teardown rather than using them as static checks.
-- Preserve the HackMD YAML frontmatter (`image`, `tags`, `GA`) in `AZ-400.md`
-  and `LAB.md`. Keep course links grouped by module.
+- Preserve HackMD YAML frontmatter (`image`, `tags`, `GA`) in `README.md`,
+  `AZ-400.md`, and `LAB.md`. Keep the original course-instance metadata
+  (`Date`, `Course ID`, survey, Skillable training key, personal course images,
+  Whiteboard, OneNotes, and contact details) unchanged unless the user requests
+  a new delivery-specific refresh.
+- Keep the attendee Lab `### Instruction` section limited to the current hosted
+  index plus its single archive. Put historical lab sites in a separate legacy
+  section. Comment retired or dead links with `<!-- ... -->` instead of deleting
+  their history, and never nest HTML comments.
+- The current course uses eight `M01`-`M08` Learning Paths. `DEMO\Mxx`,
+  `TERRAFORM\MODxx`, and historical lab numbers are separate numbering schemes;
+  match by topic rather than number.
 - For course refreshes or demo preparation, load
   `.github\skills\course-prep\SKILL.md` and the reference for the phase being
   performed. Adapt its templates to this checkout rather than incidentally
