@@ -7,13 +7,28 @@ GA: UA-117096964-1
 # AZ-400 Labs
 
 ## Links
-[AZ-400 Lab List](http://aka.ms/az400labs)
-[azuredevopslabs.com](https://azuredevopslabs.com/)
+[Current DevOps Lab index](https://microsoftlearning.github.io/mslearn-devops/)
+
+[Current DevOps Lab files](https://github.com/MicrosoftLearning/mslearn-devops/archive/refs/heads/main.zip)
+
+[Legacy azuredevopslabs.com](https://azuredevopslabs.com/)
+
+[LODS](https://aka.ms/tsfblabs)
+
+<!--
+[AZ-400 Lab List (retired short link)](http://aka.ms/az400labs)
+-->
 
 ## LAB Url
-[Azure DevOps Demo Generator](https://azuredevopsdemogenerator.azurewebsites.net/environment/createproject)
-[Prerequisites](https://www.azuredevopslabs.com/labs/azuredevops/prereq/)
-[LODS](https://aka.ms/tsfblabs)
+The current lab source is the `MicrosoftLearning/mslearn-devops` index above. Follow the **Before you start** section in each current exercise.
+
+The `azuredevopslabs.com` links below are retained as historical references and use the older module numbering.
+
+<!--
+[Azure DevOps Demo Generator (retired)](https://azuredevopsdemogenerator.azurewebsites.net/environment/createproject)
+-->
+
+[Legacy Prerequisites](https://www.azuredevopslabs.com/labs/azuredevops/prereq/)
 
 ## Labs
 ### Azure Boards
@@ -36,7 +51,9 @@ GA: UA-117096964-1
 
 [M07: Using secrets from Azure Key Vault in a pipeline](https://www.azuredevopslabs.com/labs/vstsextend/azurekeyvault/)
 
-[M08: Implementing GitHub Actions by using DevOps Starter](https://microsoftlearning.github.io/AZ400-DesigningandImplementingMicrosoftDevOpsSolutions/Instructions/Labs/AZ400_M08_Implementing_GitHub_Actions_by_using_DevOps_Starter.html)
+<!--
+[M08: Implementing GitHub Actions by using DevOps Starter (retired lab page)](https://microsoftlearning.github.io/AZ400-DesigningandImplementingMicrosoftDevOpsSolutions/Instructions/Labs/AZ400_M08_Implementing_GitHub_Actions_by_using_DevOps_Starter.html)
+-->
 
 [M08: GitHub integration with Azure Pipelines](https://www.azuredevopslabs.com/labs/vstsextend/github-azurepipelines/)
 
@@ -66,11 +83,13 @@ GA: UA-117096964-1
 [M12: Feature Flag Management with LaunchDarkly and Azure DevOps](https://www.azuredevopslabs.com/labs/vstsextend/launchdarkly/)
 
 ### Test And Feedback
-[M11: Automating Selenium Tests in Azure Pipelines](https://www.azuredevopslabs.com/labs/vstsextend/Selenium/)
+<!--
+[M11: Automating Selenium Tests in Azure Pipelines (retired lab page)](https://www.azuredevopslabs.com/labs/vstsextend/Selenium/)
 > Q: Unable to find the location of Dac Framework (SqlPackage.exe) from registry on machine.
-> 
+>
 > A: Install the DaC formework
 > https://stackoverflow.com/a/65133048
+-->
 
 [M11: Exploratory Testing with Azure Test Plans](https://www.azuredevopslabs.com/labs/azuredevops/exploratorytesting/)
 
@@ -85,19 +104,23 @@ GA: UA-117096964-1
 > 
 > A: Ignore that project
 
-[M19: Implement Security and Compliance in an Azure DevOps pipeline](https://microsoftlearning.github.io/AZ400-DesigningandImplementingMicrosoftDevOpsSolutions/Instructions/Labs/AZ400_M19_Implement_Security_and_Compliance_in_an_Azure_DevOps_pipeline.html)
+<!--
+[M19: Implement Security and Compliance in an Azure DevOps pipeline (retired lab page)](https://microsoftlearning.github.io/AZ400-DesigningandImplementingMicrosoftDevOpsSolutions/Instructions/Labs/AZ400_M19_Implement_Security_and_Compliance_in_an_Azure_DevOps_pipeline.html)
+-->
 
 ### IaC
-[M14: Azure Deployments using Resource Manager templates](http://microsoft.github.io/PartsUnlimited/iac/200.2x-IaC-AZ-400T05AppInfra.html)
+<!--
+[M14: Azure Deployments using Resource Manager templates (retired lab page)](http://microsoft.github.io/PartsUnlimited/iac/200.2x-IaC-AZ-400T05AppInfra.html)
+-->
 
 [M17: Deploy App with Chef on Azure](http://microsoft.github.io/PartsUnlimitedMRP/iac/200.2x-IaC-DeployappwithChefonAzure.html)
 [M17: Deploy App with Puppet on Azure](http://microsoft.github.io/PartsUnlimitedMRP/iac/200.2x-IaC-DeployappwithPuppetonAzure.html)
 [M17: Automating Infrastructure Deployments in the Cloud with Ansible and Azure Pipelines](https://www.azuredevopslabs.com/labs/vstsextend/ansible/)
 [M17: Automating infrastructure deployments in the Cloud with Terraform and Azure Pipelines](https://www.azuredevopslabs.com/labs/vstsextend/terraform/)
 
-[Azure Bicep getting start](https://docs.microsoft.com/en-us/azure/azure-resource-manager/bicep/quickstart-create-bicep-use-visual-studio-code?tabs=CLI)
+[Azure Bicep getting start](https://learn.microsoft.com/en-us/azure/azure-resource-manager/bicep/quickstart-create-bicep-use-visual-studio-code?tabs=CLI)
 
-[DSC Lab](https://docs.microsoft.com/en-us/azure/automation/tutorial-configure-servers-desired-state)
+[DSC Lab](https://learn.microsoft.com/en-us/azure/automation/tutorial-configure-servers-desired-state)
 [DSC 待選](https://github.com/autocloudarc/0026-azure-automation-plus-dsc-lab)
 
 
