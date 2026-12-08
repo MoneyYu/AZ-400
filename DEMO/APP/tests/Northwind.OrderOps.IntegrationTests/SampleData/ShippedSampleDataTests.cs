@@ -1,0 +1,190 @@
+using Northwind.OrderOps.Web.Features;
+using Northwind.OrderOps.Web.Models;
+using static Northwind.OrderOps.IntegrationTests.Support.SampleFiles;
+
+namespace Northwind.OrderOps.IntegrationTests.SampleData;
+
+/// <summary>The app on the files of <c>sample-data</c>, with Express checkout on for everybody so every persona can be followed.</summary>
+public sealed class ShippedData : IDisposable
+{
+    internal OrderOpsFactory Factory { get; } = new(new FactoryOptions { RealSampleData = true, Flags = new TestFlags(ExpressPercentage: 100) });
+
+    public void Dispose() => Factory.Dispose();
+}
+
+/// <summary>What the sample files say is what the API and the pages must say. Expectations are read from the files, not copied from them.</summary>
+public class ShippedSampleDataTests(ShippedData data) : IClassFixture<ShippedData>
+{
+    private OrderOpsFactory App => data.Factory;
+
+    [Fact]
+    public async Task The_api_serves_exactly_the_parts_and_the_orders_of_the_sample_files()
+    {
+        using var client = App.CreateAppClient();
+        var parts = Seed("seed-catalog.json");
+        var orders = Seed("seed-orders.json");
+
+        using var catalogResponse = await client.GetAsync("/api/catalog");
+        using var ordersResponse = await client.GetAsync("/api/orders");
+        var catalog = (await catalogResponse.JsonAsync()).EnumerateArray().ToArray();
+        var book = (await ordersResponse.JsonAsync()).EnumerateArray().ToArray();
+
+        Assert.Equal(parts.Length, catalog.Length);
+        Assert.Equal(parts.Length.ToString(), catalogResponse.Headers.GetValues("X-Total-Count").Single());
+        Assert.Equal(parts.Select(part => Text(part, "sku")).Order(), catalog.Select(part => Text(part, "sku")).Order());
+        foreach (var part in parts)
+        {
+            var served = catalog.Single(item => Text(item, "sku") == Text(part, "sku"));
+            Assert.Equal((Text(part, "name"), Number(part, "unitPrice"), part.GetProperty("stockOnHand").GetInt32()), (Text(served, "name"), Number(served, "unitPrice"), served.GetProperty("stockOnHand").GetInt32()));
+        }
+
+        Assert.Equal(orders.Length, book.Length);
+        Assert.Equal(NewestFirst(orders).Select(order => Text(order, "id")), book.Select(order => Text(order, "id")));
+        foreach (var order in orders)
+        {
+            var served = book.Single(item => Text(item, "id") == Text(order, "id"));
+            Assert.Equal(
+                (Text(order, "customerName"), Text(order, "status"), Number(order, "total"), Lines(order).Length),
+                (Text(served, "customerName"), Text(served, "status"), Number(served, "total"), Lines(served).Length));
+        }
+    }
+
+    [Fact]
+    public void The_sample_orders_refer_to_parts_of_the_catalog_and_their_totals_add_up()
+    {
+        var skus = Seed("seed-catalog.json").Select(part => Text(part, "sku")).ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var order in Seed("seed-orders.json"))
+        {
+            var id = Text(order, "id");
+            Assert.True(Lines(order).Length > 0, $"{id} has no lines.");
+            Assert.All(Lines(order), line =>
+            {
+                Assert.True(skus.Contains(Text(line, "sku")), $"{id} orders {Text(line, "sku")}, which is not in the catalog.");
+                Assert.True(Number(line, "quantity") * Number(line, "unitPrice") == Number(line, "lineTotal"), $"{id}: {Text(line, "sku")} line total is not quantity x unit price.");
+            });
+            Assert.True(Lines(order).Sum(line => Number(line, "lineTotal")) == Number(order, "subtotal"), $"{id}: the subtotal is not the sum of the lines.");
+            Assert.True(Number(order, "subtotal") - Number(order, "discount") + Number(order, "tax") == Number(order, "total"), $"{id}: the total is not subtotal - discount + tax.");
+        }
+    }
+
+    [Fact]
+    public async Task Every_part_and_every_order_has_a_page_that_renders_and_every_catalog_image_loads()
+    {
+        using var client = App.CreateAppClient();
+
+        foreach (var part in Seed("seed-catalog.json"))
+        {
+            var page = await client.PageAsync("/catalog/" + Uri.EscapeDataString(Text(part, "sku")));
+            Assert.Equal(Text(part, "name"), page.TextOf("h1"));
+        }
+
+        foreach (var order in Seed("seed-orders.json"))
+        {
+            var page = await client.PageAsync("/orders/" + Text(order, "id"));
+            Assert.Equal(Text(order, "id"), page.TextOf("h1"));
+            Assert.Equal(Lines(order).Length, page.QuerySelectorAll("[data-order-lines] tbody tr").Length);
+            Assert.Equal(Display.Money(Number(order, "total")), page.TextOf("[data-total=total]"));
+        }
+
+        var catalog = await client.PageAsync("/catalog");
+        var images = catalog.QuerySelectorAll("li.product img").Select(image => image.GetAttribute("src")!).Distinct().ToArray();
+        Assert.NotEmpty(images);
+        foreach (var image in images)
+        {
+            using var response = await client.GetAsync(image);
+            Assert.True(response.IsSuccessStatusCode, $"{image} answered {(int)response.StatusCode}.");
+            Assert.StartsWith("image/", response.Content.Headers.ContentType?.MediaType);
+        }
+    }
+
+    [Fact]
+    public async Task The_sample_attachments_are_listed_previewed_and_downloaded_byte_for_byte()
+    {
+        using var client = App.CreateAppClient();
+        var files = AttachmentFiles();
+        Assert.NotEmpty(files);
+
+        var list = (await (await client.GetAsync("/api/attachments")).JsonAsync()).EnumerateArray().ToArray();
+        Assert.Equal(files, list.Select(item => Text(item, "name")).Order(StringComparer.Ordinal));
+        Assert.All(list, item => Assert.True(item.GetProperty("isSample").GetBoolean()));
+
+        foreach (var file in files)
+        {
+            var expected = await File.ReadAllBytesAsync(Path.Combine(RepoPaths.SampleData, "attachments", file));
+            using var download = await client.GetAsync("/api/attachments/" + file);
+            Assert.Equal(HttpStatusCode.OK, download.StatusCode);
+            Assert.Equal(Path.GetExtension(file).Equals(".pdf", StringComparison.OrdinalIgnoreCase) ? "application/pdf" : "image/png", download.Content.Headers.ContentType?.MediaType);
+            Assert.Equal(expected, await download.Content.ReadAsByteArrayAsync());
+
+            var preview = await client.PageAsync("/attachments/" + file);
+            Assert.Equal(file, preview.TextOf("h1"));
+            Assert.NotNull(preview.QuerySelector(".preview"));
+        }
+
+        var attachments = await client.PageAsync("/attachments");
+        Assert.Equal(files, attachments.QuerySelectorAll("tr[data-attachment]").Select(row => row.GetAttribute("data-attachment")!).Order(StringComparer.Ordinal));
+    }
+
+    [Fact]
+    public async Task An_order_with_an_attachment_links_to_a_file_that_exists()
+    {
+        using var client = App.CreateAppClient();
+        var withFile = Seed("seed-orders.json").Where(order => order.TryGetProperty("attachmentFile", out var file) && file.ValueKind == JsonValueKind.String).ToArray();
+        Assert.NotEmpty(withFile);
+
+        foreach (var order in withFile)
+        {
+            var name = Text(order, "attachmentFile");
+            var page = await client.PageAsync("/orders/" + Text(order, "id"));
+
+            Assert.Equal("/attachments/" + name, page.Find("[data-order-attachment] a.mono").GetAttribute("href"));
+            using var download = await client.GetAsync($"/attachments/{name}/download");
+            Assert.Equal(HttpStatusCode.OK, download.StatusCode);
+        }
+    }
+
+    [Fact]
+    public async Task The_dashboard_adds_up_what_the_files_say()
+    {
+        using var client = App.CreateAppClient();
+        var parts = Seed("seed-catalog.json");
+        var orders = Seed("seed-orders.json");
+        var open = orders.Count(order => Text(order, "status") is "Pending" or "Processing");
+        var revenue = orders.Where(order => Text(order, "status") != "Cancelled").Sum(order => Number(order, "total"));
+        var low = parts.Count(part => part.GetProperty("stockOnHand").GetInt32() <= part.GetProperty("reorderPoint").GetInt32());
+
+        var page = await client.PageAsync("/");
+
+        Assert.Equal(orders.Length.ToString(), page.TextOf("[data-kpi=orders]"));
+        Assert.Equal($"{open} open", page.TextOf("[data-kpi=orders] + .kpi__note"));
+        Assert.Equal(Display.Money(revenue), page.TextOf("[data-kpi=revenue]"));
+        Assert.Equal(parts.Length.ToString(), page.TextOf("[data-kpi=catalog]"));
+        Assert.Equal($"{Display.Plural(low, "part")} low or out of stock", page.TextOf("[data-kpi=catalog] + .kpi__note"));
+    }
+
+    [Theory]
+    [InlineData("alice")]
+    [InlineData("bob")]
+    [InlineData("beta")]
+    public async Task Each_persona_finds_the_latest_order_of_its_customer_in_the_sample_data_to_start_an_express_order_from(string id)
+    {
+        var persona = DemoPersonas.Find(id)!;
+        var theirs = NewestFirst(Seed("seed-orders.json").Where(order => Text(order, "customerName") == persona.CustomerName)).ToArray();
+        Assert.True(theirs.Length > 0, $"No sample order belongs to {persona.CustomerName}, the customer of {id}.");
+        var latest = theirs[0];
+        using var client = App.CreateAppClient(id);
+
+        var page = await client.PageAsync("/orders/new");
+
+        var fields = page.FormFields("form[data-order-form=express]").ToDictionary(field => field.Key, field => field.Value);
+        var contact = latest.GetProperty("contact");
+        var address = latest.GetProperty("shippingAddress");
+        Assert.Equal(
+            (persona.CustomerName, Text(contact, "name"), Text(contact, "email"), Text(address, "line1"), Text(address, "city"), Text(address, "postalCode")),
+            (fields["CustomerName"], fields["ContactName"], fields["ContactEmail"], fields["AddressLine1"], fields["City"], fields["PostalCode"]));
+
+        var mine = await client.PageAsync("/orders?mine=true");
+        Assert.Equal(theirs.Select(order => Text(order, "id")), mine.QuerySelectorAll("table[data-orders-table] tr[data-order]").Select(row => row.GetAttribute("data-order")!));
+    }
+}

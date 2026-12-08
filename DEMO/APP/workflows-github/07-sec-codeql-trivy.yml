@@ -1,0 +1,86 @@
+# 匯出後路徑：.github/workflows/07-sec-codeql-trivy.yml
+# M06：CodeQL、NuGet vulnerable / license、Trivy fs。
+# 容器 CI 的 Trivy 只展示；這支在 HIGH/CRITICAL 時失敗，修完再跑才會轉綠。
+name: 07 Security CodeQL and Trivy
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  security-events: write
+  actions: read
+
+jobs:
+  codeql:
+    name: CodeQL
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: github/codeql-action/init@v4
+        with:
+          languages: csharp
+      - uses: github/codeql-action/autobuild@v4
+      - uses: github/codeql-action/analyze@v4
+
+  composition:
+    name: NuGet and Trivy
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "10.0.x"
+      - name: NuGet vulnerable packages
+        shell: pwsh
+        run: |
+          dotnet restore Northwind.OrderOps.sln
+          if ($LASTEXITCODE -ne 0) { throw "dotnet restore failed." }
+          $report = dotnet list Northwind.OrderOps.sln package --vulnerable --include-transitive
+          $report | Write-Host
+          if ($report -match 'has the following vulnerable packages') {
+            throw "Vulnerable NuGet packages found. Update the teaching branch, then rerun."
+          }
+      - name: NuGet license report
+        shell: pwsh
+        run: |
+          $denied = @('GPL-3.0', 'GPL-3.0-only', 'AGPL-3.0', 'AGPL-3.0-only')
+          $packagesRoot = if ($env:NUGET_PACKAGES) { $env:NUGET_PACKAGES } else { Join-Path $HOME '.nuget/packages' }
+          $hits = @()
+          $checked = 0
+          Get-ChildItem -Recurse -Filter project.assets.json | ForEach-Object {
+            $json = Get-Content -LiteralPath $_.FullName -Raw | ConvertFrom-Json
+            if (-not $json.libraries) { return }
+            foreach ($library in $json.libraries.PSObject.Properties) {
+              if ($library.Value.type -and $library.Value.type -ne 'package') { continue }
+              $relative = [string]$library.Value.path
+              if ([string]::IsNullOrWhiteSpace($relative)) { continue }
+              $dir = Join-Path $packagesRoot ($relative -replace '/', [IO.Path]::DirectorySeparatorChar)
+              $nuspec = Get-ChildItem -LiteralPath $dir -Filter *.nuspec -File -ErrorAction SilentlyContinue | Select-Object -First 1
+              if (-not $nuspec) { continue }
+              [xml]$xml = Get-Content -LiteralPath $nuspec.FullName -Raw
+              $licenseNode = $xml.package.metadata.license
+              if (-not $licenseNode) { continue }
+              $expression = [string]$licenseNode.InnerText
+              if ([string]::IsNullOrWhiteSpace($expression)) { continue }
+              $checked++
+              if ($denied -contains $expression.Trim()) { $hits += "$($library.Name) : $($expression.Trim())" }
+            }
+          }
+          if ($hits.Count -gt 0) {
+            $hits | ForEach-Object { Write-Host $_ }
+            throw "Denied license expression found."
+          }
+          Write-Host "Checked $checked package license expression(s) from nuspec files. None are on the denylist."
+      - name: Trivy filesystem scan
+        uses: aquasecurity/trivy-action@57a97c7e7821a5776cebc9bb87c984fa69cba8f1 # v0.35.0
+        with:
+          scan-type: fs
+          scan-ref: .
+          format: table
+          scanners: vuln,misconfig,license
+          severity: HIGH,CRITICAL
+          exit-code: "1"

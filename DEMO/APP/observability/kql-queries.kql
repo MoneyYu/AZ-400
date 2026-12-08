@@ -1,0 +1,65 @@
+// Northwind OrderOps classroom queries for the Application Insights Logs blade.
+// Workspace tables use AppRequests / AppDependencies; the same filters apply.
+// Slot and version come from customDimensions stamped by the app (slot, version, gitSha).
+// Allow a few minutes after Generate-DemoData.ps1 before expecting rows.
+
+// 1. P95 request duration
+requests
+| where timestamp > ago(1h)
+| summarize
+    requests = count(),
+    p50_ms = percentile(duration, 50),
+    p95_ms = percentile(duration, 95)
+  by operation_Name
+| order by p95_ms desc
+
+// 2. Request failures
+requests
+| where timestamp > ago(1h)
+| where success == false or toint(resultCode) >= 500
+| summarize failures = count(), sample = any(url) by resultCode, operation_Name
+| order by failures desc
+
+// 3. Dependency duration
+dependencies
+| where timestamp > ago(1h)
+| summarize
+    calls = count(),
+    failures = countif(success == false),
+    avg_ms = avg(duration),
+    p95_ms = percentile(duration, 95)
+  by type, target
+| order by p95_ms desc
+
+// 4. Feature flag use
+// Covers FeatureManagement traces and custom events for the three demo flags.
+let flags = dynamic(["BulkDiscountCalculator", "ExpressCheckoutUI", "DarkLaunchRecommendations"]);
+union customEvents, traces
+| where timestamp > ago(1h)
+| extend feature = coalesce(
+    tostring(customDimensions.feature),
+    tostring(customDimensions.FeatureName),
+    tostring(customDimensions.FeatureFlag),
+    extract(@"([A-Za-z]+(?:Calculator|CheckoutUI|Recommendations))", 1, strcat(name, " ", message)))
+| where feature in (flags) or name has "Feature" or message has "FeatureFlag"
+| summarize evaluations = count() by feature = coalesce(feature, name), enabled = tostring(customDimensions.enabled)
+| order by evaluations desc
+
+// 5. SLO: availability against a 99.5 percent target
+let sloTarget = 99.5;
+requests
+| where timestamp > ago(1h)
+| summarize total = count(), failed = countif(success == false or toint(resultCode) >= 500)
+| extend availability = iff(total == 0, 0.0, 100.0 * (total - failed) / total)
+| extend sloTarget, errorBudgetRemaining = availability - sloTarget
+| project total, failed, availability, sloTarget, errorBudgetRemaining
+
+// 6. Traffic by slot and version
+requests
+| where timestamp > ago(1h)
+| extend
+    slot = coalesce(tostring(customDimensions.slot), tostring(customDimensions.SlotRole), "unknown"),
+    version = coalesce(tostring(customDimensions.version), "unknown"),
+    gitSha = coalesce(tostring(customDimensions.gitSha), substring(tostring(customDimensions.sha), 0, 7))
+| summarize requests = count(), failures = countif(success == false) by slot, version, gitSha
+| order by requests desc

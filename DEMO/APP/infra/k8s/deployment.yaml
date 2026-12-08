@@ -1,0 +1,121 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: northwind-orderops
+  labels:
+    app.kubernetes.io/name: northwind-orderops
+    app.kubernetes.io/component: web
+    app.kubernetes.io/part-of: northwind-orderops
+spec:
+  # One replica on purpose. Without the Azure settings below, new orders and uploads live in the pod's own
+  # emptyDir volume and each pod would have its own Data Protection keys. Scale out only after setting
+  # OrderOps__Storage__ConnectionString: orders, uploads and the key ring then live in Azure Storage.
+  replicas: 1
+  revisionHistoryLimit: 3
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: northwind-orderops
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: northwind-orderops
+        app.kubernetes.io/component: web
+        app.kubernetes.io/part-of: northwind-orderops
+    spec:
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 30
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1654
+        runAsGroup: 1654
+        fsGroup: 1654
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: web
+          # Placeholder. kustomization.yaml replaces it with the registry image and its digest;
+          # without kustomize, `kubectl set image deployment/northwind-orderops web=<registry>/<repository>@sha256:<digest>` does.
+          image: northwind-orderops
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: http
+              containerPort: 8080
+              protocol: TCP
+          env:
+            - name: ASPNETCORE_ENVIRONMENT
+              value: Production
+            - name: ASPNETCORE_HTTP_PORTS
+              value: "8080"
+            - name: App__SlotRole
+              value: aks
+            # Optional Azure settings. They come from a Secret you create yourself, so nothing is stored in this repository:
+            #   kubectl create secret generic northwind-orderops-secrets --from-literal=storage-connection-string='<connection string>'
+            # Without the Secret the app runs in local mode.
+            - name: OrderOps__Storage__ConnectionString
+              valueFrom:
+                secretKeyRef:
+                  name: northwind-orderops-secrets
+                  key: storage-connection-string
+                  optional: true
+            - name: OrderOps__AppConfiguration__ConnectionString
+              valueFrom:
+                secretKeyRef:
+                  name: northwind-orderops-secrets
+                  key: appconfiguration-connection-string
+                  optional: true
+            - name: APPLICATIONINSIGHTS_CONNECTION_STRING
+              valueFrom:
+                secretKeyRef:
+                  name: northwind-orderops-secrets
+                  key: applicationinsights-connection-string
+                  optional: true
+          # Startup gives the app up to a minute; /health/live has no dependencies, so a storage outage never restarts the pod.
+          startupProbe:
+            httpGet:
+              path: /health/live
+              port: http
+            periodSeconds: 2
+            failureThreshold: 30
+          livenessProbe:
+            httpGet:
+              path: /health/live
+              port: http
+            periodSeconds: 15
+            timeoutSeconds: 3
+            failureThreshold: 3
+          # /health/ready checks storage and the catalog; a failing pod leaves the Service until it recovers.
+          readinessProbe:
+            httpGet:
+              path: /health/ready
+              port: http
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 3
+          resources:
+            requests:
+              cpu: 100m
+              memory: 256Mi
+            limits:
+              cpu: 500m
+              memory: 512Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+          volumeMounts:
+            - name: app-data
+              mountPath: /app/App_Data
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: app-data
+          emptyDir: {}
+        - name: tmp
+          emptyDir: {}

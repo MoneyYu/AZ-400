@@ -1,0 +1,60 @@
+@model AttachmentPreviewViewModel
+@{
+    var info = Model.Info;
+    ViewData["Title"] = info.OriginalName ?? info.Name;
+    var encoded = Uri.EscapeDataString(info.Name);
+}
+
+<nav class="breadcrumbs" aria-label="Breadcrumb"><a href="/attachments">Attachments</a><span aria-hidden="true">/</span><span class="mono">@(info.OriginalName ?? info.Name)</span></nav>
+
+@if (Model.JustUploaded)
+{
+    <div class="alert alert--success" role="status" data-upload-ok>
+        <svg class="icon" aria-hidden="true"><use href="#i-check" /></svg>
+        <div><strong>Upload complete.</strong> <span>Attach it to a new order from the order form.</span></div>
+    </div>
+}
+
+<header class="page-head">
+    <div>
+        <p class="eyebrow">Attachment</p>
+        <h1 class="mono">@(info.OriginalName ?? info.Name)</h1>
+        <p class="lead">@info.ContentType · @Display.Bytes(info.Length) · @(info.IsSample ? "sample file" : "uploaded " + Display.Timestamp(info.LastModified))</p>
+    </div>
+    <p class="actions">
+        <a class="btn btn--primary" href="/attachments/@encoded/download"><svg class="icon" aria-hidden="true"><use href="#i-download" /></svg>Download</a>
+        <a class="btn" href="/attachments">All attachments</a>
+    </p>
+</header>
+
+<section class="card">
+    @if (info.IsImage)
+    {
+        <img class="preview preview--image" src="/attachments/@encoded/content" alt="Preview of @info.Name" />
+    }
+    else if (info.IsPdf)
+    {
+        <iframe class="preview preview--pdf" src="/attachments/@encoded/content" title="Preview of @info.Name"></iframe>
+    }
+    else
+    {
+        <p class="muted">No inline preview for this file type. Use the download button.</p>
+    }
+</section>
+
+<section class="card">
+    <header class="card__head"><h2>Used by</h2></header>
+    @if (Model.LinkedOrders.Count == 0)
+    {
+        <p class="muted">No order references this file yet.</p>
+    }
+    else
+    {
+        <ul class="stack">
+            @foreach (var order in Model.LinkedOrders)
+            {
+                <li class="row"><a class="mono" href="/orders/@Uri.EscapeDataString(order.Id)">@order.Id</a><span class="muted">@order.CustomerName · @Display.Money(order.Total)</span></li>
+            }
+        </ul>
+    }
+</section>

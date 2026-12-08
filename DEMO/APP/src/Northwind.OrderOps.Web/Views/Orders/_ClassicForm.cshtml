@@ -1,0 +1,85 @@
+@model OrderFormViewModel
+@{
+    var rows = Model.Form.Lines;
+}
+
+<header class="page-head">
+    <div>
+        <p class="eyebrow">New order</p>
+        <h1>Place an order</h1>
+        <ol class="steps" aria-label="Steps">
+            <li class="is-current" aria-current="step">1 · Enter details</li>
+            <li>2 · Review the quote</li>
+            <li>3 · Order placed</li>
+        </ol>
+    </div>
+</header>
+
+<partial name="_FormErrors" model="Model" />
+
+<form method="post" asp-controller="Orders" asp-action="Review" class="order-form" data-order-form="classic">
+    <fieldset class="card">
+        <legend>Customer and delivery</legend>
+        <partial name="_CustomerFields" model="Model" />
+    </fieldset>
+
+    <fieldset class="card">
+        <legend>Parts</legend>
+        <div class="table-wrap">
+            <table class="table table--lines" data-lines>
+                <thead><tr><th scope="col">Part</th><th scope="col" class="num">Quantity</th></tr></thead>
+                <tbody>
+                    @for (var index = 0; index < rows.Count; index++)
+                    {
+                        var line = rows[index];
+                        var skuError = Model.ErrorFor($"lines[{index}].sku");
+                        var quantityError = Model.ErrorFor($"lines[{index}].quantity");
+                        <tr data-line>
+                            <td>
+                                <label class="visually-hidden" for="line-sku-@index">Part for line @(index + 1)</label>
+                                <select id="line-sku-@index" name="Lines[@index].Sku" aria-invalid="@(skuError is null ? null : "true")">
+                                    <option value="">Choose a part</option>
+                                    @foreach (var item in Model.Catalog)
+                                    {
+                                        <option value="@item.Sku" selected="@string.Equals(item.Sku, line.Sku, StringComparison.OrdinalIgnoreCase)">@item.Sku · @item.Name · @Display.Money(item.UnitPrice)</option>
+                                    }
+                                </select>
+                            </td>
+                            <td class="num">
+                                <label class="visually-hidden" for="line-qty-@index">Quantity for line @(index + 1)</label>
+                                <input id="line-qty-@index" type="number" name="Lines[@index].Quantity" value="@line.Quantity" min="1" max="10000" inputmode="numeric" aria-invalid="@(quantityError is null ? null : "true")" />
+                            </td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        </div>
+        <p class="actions"><button class="btn" type="button" data-add-line hidden><svg class="icon" aria-hidden="true"><use href="#i-plus" /></svg>Add line</button></p>
+    </fieldset>
+
+    <fieldset class="card">
+        <legend>Attachment and notes</legend>
+        <div class="fields">
+            <label class="field">
+                <span>Attachment (optional)</span>
+                <select name="AttachmentFile">
+                    <option value="">No attachment</option>
+                    @foreach (var attachment in Model.Attachments)
+                    {
+                        <option value="@attachment.Name" selected="@string.Equals(attachment.Name, Model.Form.AttachmentFile, StringComparison.OrdinalIgnoreCase)">@Display.AttachmentLabel(attachment)</option>
+                    }
+                </select>
+                <small class="muted">Upload a purchase order or drawing on the <a href="/attachments">attachments page</a> first.</small>
+            </label>
+            <label class="field field--wide">
+                <span>Notes (optional)</span>
+                <textarea name="Notes" rows="3" maxlength="500">@Model.Form.Notes</textarea>
+            </label>
+        </div>
+    </fieldset>
+
+    <p class="actions">
+        <button class="btn btn--primary" type="submit">Review the quote</button>
+        <a class="btn btn--ghost" href="/orders">Cancel</a>
+    </p>
+</form>

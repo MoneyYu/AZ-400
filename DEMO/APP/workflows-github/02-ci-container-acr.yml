@@ -1,0 +1,72 @@
+# 匯出後路徑：.github/workflows/02-ci-container-acr.yml
+# M02：同一個 commit SHA 建映像、用 Trivy 看結果、再推到 ACR。不使用 :latest。
+# 登入用 secrets.AZURE_CREDENTIALS（az ad sp create-for-rbac --sdk-auth 的 JSON）。不要把 JSON 寫進 repo。
+name: 02 CI container ACR
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, master]
+    paths:
+      - "src/**"
+      - "Dockerfile"
+      - ".github/workflows/02-ci-container-acr.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  image:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Require class placeholders
+        shell: pwsh
+        env:
+          ACR_LOGIN_SERVER: ${{ vars.ACR_LOGIN_SERVER }}
+          ACR_NAME: ${{ vars.ACR_NAME }}
+        run: |
+          if ([string]::IsNullOrWhiteSpace($env:ACR_LOGIN_SERVER) -or [string]::IsNullOrWhiteSpace($env:ACR_NAME)) {
+            throw "Set repository variables ACR_LOGIN_SERVER and ACR_NAME. Do not commit real registry names."
+          }
+
+      - name: Build image
+        shell: pwsh
+        env:
+          ACR_LOGIN_SERVER: ${{ vars.ACR_LOGIN_SERVER }}
+          IMAGE_SHA: ${{ github.sha }}
+        run: |
+          $image = "$($env:ACR_LOGIN_SERVER)/northwind-orderops:$($env:IMAGE_SHA)"
+          docker build `
+            --file src/Northwind.OrderOps.Web/Dockerfile `
+            --tag $image `
+            --build-arg "VERSION=1.0.0" `
+            --build-arg "SOURCE_REVISION_ID=$($env:IMAGE_SHA)" `
+            .
+          "IMAGE=$image" >> $env:GITHUB_ENV
+
+      - name: Trivy image scan
+        uses: aquasecurity/trivy-action@57a97c7e7821a5776cebc9bb87c984fa69cba8f1 # v0.35.0
+        with:
+          image-ref: ${{ env.IMAGE }}
+          format: table
+          severity: HIGH,CRITICAL
+          exit-code: "0"
+
+      - name: Login to Azure
+        uses: azure/login@v2
+        with:
+          creds: ${{ secrets.AZURE_CREDENTIALS }}
+
+      - name: Push to ACR
+        shell: pwsh
+        env:
+          ACR_NAME: ${{ vars.ACR_NAME }}
+          IMAGE: ${{ env.IMAGE }}
+        run: |
+          az acr login --name $env:ACR_NAME
+          if ($LASTEXITCODE -ne 0) { throw "az acr login failed. The service principal needs AcrPush on this registry." }
+          docker push $env:IMAGE
+          if ($LASTEXITCODE -ne 0) { throw "docker push failed for $env:IMAGE" }
+          Write-Host "Pushed immutable tag $env:IMAGE"

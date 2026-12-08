@@ -1,0 +1,31 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <IsPackable>false</IsPackable>
+    <IsTestProject>true</IsTestProject>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="18.12.0" />
+    <PackageReference Include="xunit" Version="2.9.3" />
+    <PackageReference Include="xunit.runner.visualstudio" Version="3.1.5" />
+    <PackageReference Include="coverlet.collector" Version="10.1.1" />
+  </ItemGroup>
+
+  <!--
+    Same switch as the Web project: the tests run against src\Northwind.Pricing by default and against the
+    packed Northwind.Pricing NuGet package when /p:UseNuGetPricingPackage=true /p:PricingPackageVersion=x.y.z is passed.
+  -->
+  <ItemGroup Condition="'$(UseNuGetPricingPackage)' != 'true'">
+    <ProjectReference Include="..\..\src\Northwind.Pricing\Northwind.Pricing.csproj" />
+  </ItemGroup>
+
+  <ItemGroup Condition="'$(UseNuGetPricingPackage)' == 'true'">
+    <PackageReference Include="Northwind.Pricing" Version="[$(PricingPackageVersion)]" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Using Include="Xunit" />
+  </ItemGroup>
+
+</Project>

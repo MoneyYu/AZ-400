@@ -1,0 +1,86 @@
+# M06：NuGet vulnerable、license denylist、Trivy。
+# GHAzDO / Microsoft Security DevOps 是選用段落，擴充功能未安裝時不要打開。
+trigger:
+  branches:
+    include:
+      - main
+      - master
+pr:
+  branches:
+    include:
+      - main
+      - master
+
+pool:
+  vmImage: ubuntu-latest
+
+stages:
+  - stage: Scan
+    displayName: Dependency and filesystem scan
+    jobs:
+      - job: Scan
+        steps:
+          - task: UseDotNet@2
+            displayName: Setup .NET 10
+            inputs:
+              packageType: sdk
+              version: 10.x
+
+          - task: PowerShell@2
+            displayName: NuGet vulnerable packages
+            inputs:
+              pwsh: true
+              targetType: inline
+              script: |
+                dotnet restore Northwind.OrderOps.sln
+                if ($LASTEXITCODE -ne 0) { throw "dotnet restore failed." }
+                $report = dotnet list Northwind.OrderOps.sln package --vulnerable --include-transitive
+                $report | Write-Host
+                if ($report -match 'has the following vulnerable packages') {
+                  throw "Vulnerable NuGet packages found."
+                }
+
+          - task: PowerShell@2
+            displayName: NuGet license denylist
+            inputs:
+              pwsh: true
+              targetType: inline
+              script: |
+                $denied = @('GPL-3.0','GPL-3.0-only','AGPL-3.0','AGPL-3.0-only')
+                $packagesRoot = if ($env:NUGET_PACKAGES) { $env:NUGET_PACKAGES } else { Join-Path $HOME '.nuget/packages' }
+                $hits = @()
+                $checked = 0
+                Get-ChildItem -Recurse -Filter project.assets.json | ForEach-Object {
+                  $json = Get-Content -LiteralPath $_.FullName -Raw | ConvertFrom-Json
+                  if (-not $json.libraries) { return }
+                  foreach ($library in $json.libraries.PSObject.Properties) {
+                    if ($library.Value.type -and $library.Value.type -ne 'package') { continue }
+                    $relative = [string]$library.Value.path
+                    if ([string]::IsNullOrWhiteSpace($relative)) { continue }
+                    $dir = Join-Path $packagesRoot ($relative -replace '/', [IO.Path]::DirectorySeparatorChar)
+                    $nuspec = Get-ChildItem -LiteralPath $dir -Filter *.nuspec -File -ErrorAction SilentlyContinue | Select-Object -First 1
+                    if (-not $nuspec) { continue }
+                    [xml]$xml = Get-Content -LiteralPath $nuspec.FullName -Raw
+                    $licenseNode = $xml.package.metadata.license
+                    if (-not $licenseNode) { continue }
+                    $expression = [string]$licenseNode.InnerText
+                    if ([string]::IsNullOrWhiteSpace($expression)) { continue }
+                    $checked++
+                    if ($denied -contains $expression.Trim()) { $hits += "$($library.Name) : $($expression.Trim())" }
+                  }
+                }
+                if ($hits.Count -gt 0) {
+                  $hits | Write-Host
+                  throw "Denied license expression found."
+                }
+                Write-Host "Checked $checked package license expression(s) from nuspec files."
+
+          - script: docker run --rm -v "$(Build.SourcesDirectory):/src" aquasec/trivy:0.58.1 fs /src --severity HIGH,CRITICAL --exit-code 1 --scanners vuln,misconfig,license
+            displayName: Trivy filesystem scan
+
+          # 選用：組織已安裝 GitHub Advanced Security for Azure DevOps 或
+          # Microsoft Security DevOps extension 時，拿掉註解。未安裝會讓這支 pipeline 無法佇列。
+          # - task: MicrosoftSecurityDevOps@1
+          #   displayName: Microsoft Security DevOps
+          #   inputs:
+          #     categories: secrets,code,artifacts,IaC

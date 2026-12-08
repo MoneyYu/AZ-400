@@ -1,0 +1,75 @@
+# 匯出後路徑：.github/workflows/06-iac-terraform-bicep.yml
+# M05：PR 只做 fmt / validate / bicep build。手動 plan/what-if 使用 cloud identity。
+# 真正的 apply/destroy 保持在講師同一個本機 state workspace，避免託管 job 的短暫 local state。
+# 不寫入 subscription id；runner 由 az login 讀取並設定 ARM_SUBSCRIPTION_ID。
+name: 06 IaC Terraform and Bicep
+
+on:
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      action:
+        description: validate or plan
+        type: choice
+        options:
+          - validate
+          - plan
+        default: plan
+      group_postfix:
+        description: Terraform group_postfix, lowercase letters or digits
+        type: string
+        default: demo
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+      - name: Terraform fmt and validate
+        shell: pwsh
+        run: |
+          terraform -chdir=TERRAFORM fmt -check
+          if ($LASTEXITCODE -ne 0) { throw "terraform fmt -check failed." }
+          terraform -chdir=TERRAFORM init -backend=false
+          if ($LASTEXITCODE -ne 0) { throw "terraform init failed." }
+          terraform -chdir=TERRAFORM validate
+          if ($LASTEXITCODE -ne 0) { throw "terraform validate failed." }
+      - name: Bicep build
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          az bicep install
+          az bicep build --file infra/bicep/main.bicep --outfile dist/main.json
+          if ($LASTEXITCODE -ne 0) { throw "az bicep build failed for infra/bicep/main.bicep." }
+
+  plan:
+    if: github.event_name == 'workflow_dispatch' && inputs.action != 'validate'
+    needs: validate
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+      - uses: azure/login@v2
+        with:
+          creds: ${{ secrets.AZURE_CREDENTIALS }}
+      - name: Terraform plan and Bicep what-if
+        shell: pwsh
+        env:
+          GROUP_POSTFIX: ${{ inputs.group_postfix }}
+          AZURE_RESOURCE_GROUP: ${{ vars.AZURE_RESOURCE_GROUP }}
+        run: |
+          $env:ARM_SUBSCRIPTION_ID = (az account show --query id -o tsv).Trim()
+          if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($env:ARM_SUBSCRIPTION_ID)) {
+            throw "az account show failed after azure/login."
+          }
+          terraform -chdir=TERRAFORM init -backend=false
+          terraform -chdir=TERRAFORM plan -input=false -lock=false -var "group_postfix=$($env:GROUP_POSTFIX)"
+          if ($LASTEXITCODE -ne 0) { throw "terraform plan failed." }
+          $whatIf = @('deployment', 'group', 'what-if', '--resource-group', $env:AZURE_RESOURCE_GROUP, '--template-file', 'infra/bicep/main.bicep')
+          if (Test-Path infra/bicep/main.bicepparam) { $whatIf += @('--parameters', 'infra/bicep/main.bicepparam') }
+          az @whatIf
+          if ($LASTEXITCODE -ne 0) { throw "az deployment group what-if failed." }

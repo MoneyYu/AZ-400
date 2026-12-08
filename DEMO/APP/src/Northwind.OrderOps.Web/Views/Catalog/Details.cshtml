@@ -1,0 +1,98 @@
+@model CatalogDetailsViewModel
+@{
+    var item = Model.Item;
+    ViewData["Title"] = item.Name;
+}
+
+<nav class="breadcrumbs" aria-label="Breadcrumb"><a href="/catalog">Catalog</a><span aria-hidden="true">/</span><span>@item.Name</span></nav>
+
+<article class="detail" data-sku="@item.Sku">
+    <div class="detail__media">
+        <img src="@Display.ImageUrl(item)" data-fallback="/img/catalog-placeholder.svg" alt="@item.Name" width="640" height="400" />
+    </div>
+
+    <div class="detail__body">
+        <p class="eyebrow">@item.Category</p>
+        <h1>@item.Name</h1>
+        <p class="muted mono">@item.Sku</p>
+        <p class="lead">@item.Description</p>
+
+        <p class="price price--large">@Display.Money(item.UnitPrice) <span class="muted small">per unit</span></p>
+
+        <dl class="facts facts--inline">
+            <dt>Availability</dt><dd><span class="chip chip--@Display.StockClass(item)">@Display.StockText(item)</span></dd>
+            <dt>Reorder point</dt><dd>@item.ReorderPoint units</dd>
+            <dt>Lead time</dt><dd>@Display.Plural(item.LeadTimeDays, "day")</dd>
+        </dl>
+
+        @if (Model.Express)
+        {
+            <form method="get" action="/orders/new" class="quick-add quick-add--large" data-quick-add>
+                <input type="hidden" name="sku" value="@item.Sku" />
+                <label for="qty">Quantity</label>
+                <input id="qty" type="number" name="qty" value="1" min="1" max="10000" inputmode="numeric" />
+                <button class="btn btn--accent" type="submit"><svg class="icon" aria-hidden="true"><use href="#i-bolt" /></svg>Quick add to an express order</button>
+            </form>
+        }
+        else
+        {
+            <p class="actions"><a class="btn btn--primary" href="/orders/new?sku=@Uri.EscapeDataString(item.Sku)">Start an order with this part</a></p>
+        }
+    </div>
+</article>
+
+@if (Model.BulkDiscountEnabled)
+{
+    <section class="card" data-bulk-ladder>
+        <header class="card__head"><h2>Volume pricing</h2><span class="chip chip--ok">BulkDiscountCalculator on</span></header>
+        <p class="muted">Northwind.Pricing discounts a line by its quantity. The cap comes from <span class="mono">OrderOps:MaxBulkDiscountPercent</span> (now @Display.Percent(Model.MaxPercent)).</p>
+        <div class="table-wrap">
+            <table class="table table--compact">
+                <thead><tr><th scope="col">Quantity</th><th scope="col" class="num">Discount</th><th scope="col" class="num">Unit price</th></tr></thead>
+                <tbody>
+                    <tr><td>1 to @(Model.Tiers.Count > 0 ? Model.Tiers.Min(tier => tier.MinQuantity) - 1 : 0)</td><td class="num">0%</td><td class="num">@Display.Money(item.UnitPrice)</td></tr>
+                    @foreach (var tier in Model.Tiers.OrderBy(tier => tier.MinQuantity))
+                    {
+                        var percent = Math.Min(tier.Percent, Model.MaxPercent);
+                        <tr>
+                            <td>@Display.Number(tier.MinQuantity) or more</td>
+                            <td class="num">@Display.Percent(percent)</td>
+                            <td class="num">@Display.Money(Math.Round(item.UnitPrice * (100m - percent) / 100m, 2, MidpointRounding.AwayFromZero))</td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        </div>
+    </section>
+}
+else
+{
+    <p class="note" data-bulk-off>Volume pricing is not switched on for you, so every unit costs the list price.</p>
+}
+
+<section class="card">
+    <header class="card__head"><h2>Recent orders with this part</h2><a href="/orders">All orders</a></header>
+    @if (Model.RecentOrders.Count == 0)
+    {
+        <p class="muted">No order contains this part yet.</p>
+    }
+    else
+    {
+        <div class="table-wrap">
+            <table class="table table--compact">
+                <thead><tr><th scope="col">Order</th><th scope="col">Customer</th><th scope="col">Status</th><th scope="col" class="num">Quantity</th></tr></thead>
+                <tbody>
+                    @foreach (var order in Model.RecentOrders)
+                    {
+                        <tr>
+                            <td><a class="mono" href="/orders/@Uri.EscapeDataString(order.Id)">@order.Id</a></td>
+                            <td>@order.CustomerName</td>
+                            <td><partial name="_StatusBadge" model="order.Status" /></td>
+                            <td class="num">@order.LineItems.Where(line => string.Equals(line.Sku, item.Sku, StringComparison.OrdinalIgnoreCase)).Sum(line => line.Quantity)</td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        </div>
+    }
+</section>

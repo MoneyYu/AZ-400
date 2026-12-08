@@ -1,0 +1,15 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+resources:
+  - deployment.yaml
+  - service.yaml
+
+# The image of the Deployment is a placeholder. Point it at the image the pipeline pushed, by digest:
+#   kustomize edit set image northwind-orderops=<registry>.azurecr.io/northwind-orderops@sha256:<digest>
+# or edit newName and digest below.
+# Deploy with `kubectl apply -k infra/k8s`. `kubectl apply -f infra/k8s` also reads this file as a manifest and fails on it.
+images:
+  - name: northwind-orderops
+    newName: REGISTRY_NAME.azurecr.io/northwind-orderops
+    digest: sha256:0000000000000000000000000000000000000000000000000000000000000000

@@ -1,0 +1,123 @@
+# 匯出後路徑：.github/workflows/08-pkg-publish-nuget.yml
+# M07：把 Northwind.Pricing 推到 GitHub Packages，再從乾淨的 NUGET_PACKAGES 目錄還原。
+# prerelease 例：1.1.0-beta.1。release 例：1.1.0。不要用 floating version。
+name: 08 Publish NuGet to GitHub Packages
+
+on:
+  push:
+    tags:
+      - "v[0-9]+.[0-9]+.[0-9]+"
+      - "v[0-9]+.[0-9]+.[0-9]+-*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: SemVer, for example 1.1.0 or 1.1.0-beta.1
+        type: string
+        required: true
+      prerelease:
+        description: Record this run as a prerelease. The version string still decides the package version.
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  test:
+    uses: ./.github/workflows/_reusable-dotnet-build.yml
+    with:
+      version: ${{ inputs.version || '1.0.0' }}
+
+  publish:
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "10.0.x"
+
+      - name: Resolve package version
+        id: ver
+        shell: pwsh
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          $version = $env:INPUT_VERSION
+          if ([string]::IsNullOrWhiteSpace($version) -and $env:REF_NAME -like 'v*') {
+            $version = $env:REF_NAME.Substring(1)
+          }
+          if ($version -notmatch '^\d+\.\d+\.\d+([\-+][0-9A-Za-z\.-]+)?$') {
+            throw "Version '$version' is not SemVer. Use 1.1.0 or 1.1.0-beta.1."
+          }
+          $channel = if ($version -match '-') { 'prerelease' } else { 'release' }
+          "version=$version" >> $env:GITHUB_OUTPUT
+          "channel=$channel" >> $env:GITHUB_OUTPUT
+          Write-Host "Publish $version ($channel)"
+
+      - name: Pack Northwind.Pricing
+        shell: pwsh
+        env:
+          PACKAGE_VERSION: ${{ steps.ver.outputs.version }}
+          REPO: ${{ github.repository }}
+        run: |
+          dotnet pack src/Northwind.Pricing/Northwind.Pricing.csproj `
+            -c Release `
+            -o dist/nupkg `
+            -p:Version=$env:PACKAGE_VERSION `
+            -p:PackageId=Northwind.Pricing `
+            -p:RepositoryUrl="https://github.com/$($env:REPO)" `
+            -p:RepositoryType=git
+          if ($LASTEXITCODE -ne 0) { throw "dotnet pack failed." }
+
+      - name: Push to GitHub Packages
+        shell: pwsh
+        env:
+          NUGET_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          OWNER: ${{ github.repository_owner }}
+        run: |
+          dotnet nuget push dist/nupkg/*.nupkg `
+            --source "https://nuget.pkg.github.com/$($env:OWNER)/index.json" `
+            --api-key $env:NUGET_AUTH_TOKEN `
+            --skip-duplicate
+          if ($LASTEXITCODE -ne 0) { throw "dotnet nuget push failed." }
+
+      - name: Clean feed restore verify
+        shell: pwsh
+        env:
+          NUGET_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          OWNER: ${{ github.repository_owner }}
+          PACKAGE_VERSION: ${{ steps.ver.outputs.version }}
+        run: |
+          $feed = "https://nuget.pkg.github.com/$($env:OWNER)/index.json"
+          $env:NUGET_PACKAGES = Join-Path (Get-Location) 'dist/nuget-verify'
+          $config = Join-Path (Get-Location) 'dist/nuget.verify.config'
+          $token = [System.Security.SecurityElement]::Escape($env:NUGET_AUTH_TOKEN)
+          @(
+            '<?xml version="1.0" encoding="utf-8"?>'
+            '<configuration>'
+            '  <packageSources>'
+            '    <clear />'
+            "    <add key=`"github`" value=`"$feed`" />"
+            '    <add key="nuget.org" value="https://api.nuget.org/v3/index.json" />'
+            '  </packageSources>'
+            '  <packageSourceCredentials>'
+            '    <github>'
+            '      <add key="Username" value="github" />'
+            "      <add key=`"ClearTextPassword`" value=`"$token`" />"
+            '    </github>'
+            '  </packageSourceCredentials>'
+            '</configuration>'
+          ) | Set-Content -LiteralPath $config -Encoding utf8
+          dotnet restore src/Northwind.OrderOps.Web/Northwind.OrderOps.Web.csproj `
+            --force --configfile $config `
+            -p:UseNuGetPricingPackage=true -p:PricingPackageVersion=$env:PACKAGE_VERSION
+          if ($LASTEXITCODE -ne 0) { throw "Clean restore from GitHub Packages failed." }
+          dotnet build src/Northwind.OrderOps.Web/Northwind.OrderOps.Web.csproj `
+            -c Release --no-restore `
+            -p:UseNuGetPricingPackage=true -p:PricingPackageVersion=$env:PACKAGE_VERSION
+          if ($LASTEXITCODE -ne 0) { throw "Build from the package feed failed." }
+          Remove-Item -LiteralPath $config -Force
+          Write-Host "Restored Northwind.Pricing $env:PACKAGE_VERSION from a clean package folder."

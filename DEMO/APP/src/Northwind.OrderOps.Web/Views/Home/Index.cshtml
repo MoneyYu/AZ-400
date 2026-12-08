@@ -1,0 +1,153 @@
+@model DashboardViewModel
+@{
+    ViewData["Title"] = "Dashboard";
+    var persona = Model.Persona;
+    var express = Model.Features.Express;
+    var maxStatus = Math.Max(1, Model.StatusCounts.Values.DefaultIfEmpty(0).Max());
+    var maxProduct = Math.Max(1, Model.TopProducts.Select(stat => stat.Quantity).DefaultIfEmpty(0).Max());
+}
+
+<section class="hero">
+    <div class="hero__text">
+        <p class="eyebrow">Northwind Industrial Supply</p>
+        <h1>Hello, @persona.DisplayName</h1>
+        <p class="lead">@persona.Role at <strong>@persona.CustomerName</strong>. You are one of three demo personas; the flags decide which version of the shop you get.</p>
+        <p class="actions">
+            <a class="btn btn--primary" href="/orders/new"><svg class="icon" aria-hidden="true"><use href="#i-plus" /></svg>@(express ? "Express checkout" : "New order")</a>
+            <a class="btn" href="/catalog"><svg class="icon" aria-hidden="true"><use href="#i-box" /></svg>Browse catalog</a>
+            @if (express && Model.PersonaLastOrder is { } last)
+            {
+                <a class="btn btn--accent" href="/orders/new?from=@Uri.EscapeDataString(last.Id)" data-reorder><svg class="icon" aria-hidden="true"><use href="#i-repeat" /></svg>Reorder @last.Id</a>
+            }
+        </p>
+    </div>
+    <aside class="hero__card" aria-label="Your account">
+        <h2>Your account</h2>
+        <dl class="facts">
+            <dt>Customer</dt><dd>@persona.CustomerName</dd>
+            <dt>Orders</dt><dd>@Model.PersonaOrderCount</dd>
+            <dt>Latest</dt>
+            <dd>
+                @if (Model.PersonaLastOrder is { } latest)
+                {
+                    <a href="/orders/@Uri.EscapeDataString(latest.Id)">@latest.Id</a> <span class="muted">· @latest.Status</span>
+                }
+                else
+                {
+                    <span class="muted">No orders yet</span>
+                }
+            </dd>
+            <dt>Audience</dt><dd>@persona.Label</dd>
+        </dl>
+    </aside>
+</section>
+
+<section class="kpis" aria-label="Key figures">
+    <article class="kpi">
+        <p class="kpi__label">Orders</p>
+        <p class="kpi__value" data-kpi="orders">@Display.Number(Model.TotalOrders)</p>
+        <p class="kpi__note">@Model.OpenOrders open</p>
+    </article>
+    <article class="kpi">
+        <p class="kpi__label">Revenue</p>
+        <p class="kpi__value" data-kpi="revenue">@Display.Money(Model.Revenue)</p>
+        <p class="kpi__note">excluding cancelled orders</p>
+    </article>
+    <article class="kpi">
+        <p class="kpi__label">Catalog</p>
+        <p class="kpi__value" data-kpi="catalog">@Display.Number(Model.CatalogItems)</p>
+        <p class="kpi__note">@Display.Plural(Model.LowStockCount, "part") low or out of stock</p>
+    </article>
+    <article class="kpi">
+        <p class="kpi__label">Pricing library</p>
+        <p class="kpi__value mono" data-kpi="pricing">@Build.PricingVersion</p>
+        <p class="kpi__note">@Build.PricingSource</p>
+    </article>
+</section>
+
+<div class="grid grid--two">
+    <section class="card">
+        <header class="card__head">
+            <h2>Recent orders</h2>
+            <a href="/orders">All orders</a>
+        </header>
+        <div class="table-wrap">
+            <table class="table">
+                <thead><tr><th scope="col">Order</th><th scope="col">Customer</th><th scope="col">Status</th><th scope="col" class="num">Total</th></tr></thead>
+                <tbody>
+                @foreach (var order in Model.RecentOrders)
+                {
+                    <tr>
+                        <td><a href="/orders/@Uri.EscapeDataString(order.Id)" class="mono">@order.Id</a><br /><span class="muted small">@Display.Date(order.OrderDate)</span></td>
+                        <td>@order.CustomerName</td>
+                        <td><partial name="_StatusBadge" model="order.Status" /></td>
+                        <td class="num">@Display.Money(order.Total)</td>
+                    </tr>
+                }
+                @if (Model.RecentOrders.Count == 0)
+                {
+                    <tr><td colspan="4" class="muted">No orders yet.</td></tr>
+                }
+                </tbody>
+            </table>
+        </div>
+    </section>
+
+    <section class="card">
+        <header class="card__head"><h2>Orders by status</h2></header>
+        <ul class="bars">
+            @foreach (var (status, count) in Model.StatusCounts)
+            {
+                <li>
+                    <span class="bars__label"><partial name="_StatusBadge" model="status" /></span>
+                    <progress class="bar bar--@Display.Slug(status)" max="@maxStatus" value="@count" aria-label="@status"></progress>
+                    <span class="bars__value">@count</span>
+                </li>
+            }
+        </ul>
+
+        <header class="card__head card__head--spaced"><h2>Top products</h2></header>
+        <ul class="bars">
+            @foreach (var stat in Model.TopProducts)
+            {
+                <li>
+                    <span class="bars__label"><a href="/catalog/@Uri.EscapeDataString(stat.Sku)">@stat.Name</a></span>
+                    <progress class="bar" max="@maxProduct" value="@stat.Quantity" aria-label="@stat.Name"></progress>
+                    <span class="bars__value">@Display.Number(stat.Quantity)</span>
+                </li>
+            }
+        </ul>
+    </section>
+</div>
+
+<div class="grid grid--two">
+    <section class="card">
+        <header class="card__head"><h2>Stock watch</h2><a href="/catalog">Catalog</a></header>
+        @if (Model.LowStock.Count == 0)
+        {
+            <p class="muted">Every part is above its reorder point.</p>
+        }
+        else
+        {
+            <ul class="stack">
+                @foreach (var item in Model.LowStock)
+                {
+                    <li class="row">
+                        <span><a href="/catalog/@Uri.EscapeDataString(item.Sku)">@item.Name</a> <span class="muted mono small">@item.Sku</span></span>
+                        <span class="chip chip--@Display.StockClass(item)">@Display.StockText(item)</span>
+                    </li>
+                }
+            </ul>
+        }
+    </section>
+
+    <section class="card card--flags">
+        <header class="card__head"><h2>What you are seeing</h2><a href="/flags">Flag matrix</a></header>
+        <p class="muted">Same app, same build. The feature flags are evaluated for <strong>@persona.DisplayName</strong> (user id <span class="mono">@persona.Id</span>).</p>
+        <ul class="stack">
+            <li class="row"><span><strong>ExpressCheckoutUI</strong><br /><span class="muted small">New order page, quick-add, reorder</span></span><span class="chip @(Model.Features.Express ? "chip--ok" : "chip--off")">@(Model.Features.Express ? "ON" : "OFF")</span></li>
+            <li class="row"><span><strong>BulkDiscountCalculator</strong><br /><span class="muted small">Order totals</span></span><span class="chip @(Model.Features.BulkDiscount ? "chip--ok" : "chip--off")">@(Model.Features.BulkDiscount ? "ON" : "OFF")</span></li>
+            <li class="row"><span><strong>DarkLaunchRecommendations</strong><br /><span class="muted small">Telemetry only: nothing on screen. Its state is in the flag bar and in Application Insights.</span></span></li>
+        </ul>
+    </section>
+</div>

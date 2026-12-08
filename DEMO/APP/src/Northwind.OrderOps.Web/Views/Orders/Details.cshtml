@@ -1,0 +1,157 @@
+@model OrderDetailsViewModel
+@{
+    var order = Model.Order;
+    ViewData["Title"] = order.Id;
+    var hasLineDiscount = order.LineItems.Any(line => line.DiscountPercent is > 0);
+    var rate = order.TaxableAmount > 0 ? Math.Round(order.Tax / order.TaxableAmount * 100m, 2) : 0m;
+    var express = await Features.IsEnabledAsync(FeatureNames.ExpressCheckoutUI);
+}
+
+<nav class="breadcrumbs" aria-label="Breadcrumb"><a href="/orders">Orders</a><span aria-hidden="true">/</span><span class="mono">@order.Id</span></nav>
+
+@if (Model.JustPlaced)
+{
+    <div class="alert alert--success" role="status" data-order-placed>
+        <svg class="icon" aria-hidden="true"><use href="#i-check" /></svg>
+        <div>
+            <strong>Order @order.Id placed.</strong>
+            <span>Total @Display.Money(order.Total) @(order.BulkDiscountApplied ? "after the bulk discount" : "at list price").</span>
+        </div>
+    </div>
+}
+
+<header class="page-head">
+    <div>
+        <p class="eyebrow">Order</p>
+        <h1 class="mono">@order.Id</h1>
+        <p class="lead">@order.CustomerName · @Display.Date(order.OrderDate) · <partial name="_StatusBadge" model="order.Status" /></p>
+    </div>
+    <p class="actions">
+        @if (express)
+        {
+            <a class="btn btn--accent" href="/orders/new?from=@Uri.EscapeDataString(order.Id)" data-reorder><svg class="icon" aria-hidden="true"><use href="#i-repeat" /></svg>Reorder</a>
+        }
+        <a class="btn" href="/orders">All orders</a>
+    </p>
+</header>
+
+<div class="grid grid--three">
+    <section class="card">
+        <h2>Customer</h2>
+        <p><strong>@order.CustomerName</strong><br />@order.Contact.Name<br /><a href="mailto:@order.Contact.Email">@order.Contact.Email</a>@if (!string.IsNullOrWhiteSpace(order.Contact.Phone)) { <br /><span>@order.Contact.Phone</span> }</p>
+    </section>
+    <section class="card">
+        <h2>Ship to</h2>
+        <p>@order.ShippingAddress.Line1<br />@order.ShippingAddress.City, @order.ShippingAddress.State @order.ShippingAddress.PostalCode<br />@order.ShippingAddress.Country</p>
+    </section>
+    <section class="card">
+        <h2>Pricing</h2>
+        <p>
+            @if (!string.IsNullOrEmpty(order.PricingVersion))
+            {
+                <span>Priced by Northwind.Pricing <span class="mono">@order.PricingVersion</span>.</span><br />
+                <span class="muted small">@(order.BulkDiscountApplied ? "Bulk discount applied." : "No bulk discount (flag off or quantities too small).")</span>
+            }
+            else
+            {
+                <span>Seed order with negotiated terms.</span><br />
+                <span class="muted small">Imported from the sample data.</span>
+            }
+        </p>
+        @if (!string.IsNullOrWhiteSpace(order.CreatedBy))
+        {
+            <p class="muted small">Placed as <span class="mono">@order.CreatedBy</span>.</p>
+        }
+    </section>
+</div>
+
+<section class="card card--flush">
+    <div class="table-wrap">
+        <table class="table" data-order-lines>
+            <thead>
+                <tr>
+                    <th scope="col">Part</th>
+                    <th scope="col" class="num">Quantity</th>
+                    <th scope="col" class="num">Unit price</th>
+                    @if (hasLineDiscount)
+                    {
+                        <th scope="col" class="num">Discount</th>
+                    }
+                    <th scope="col" class="num">Line total</th>
+                </tr>
+            </thead>
+            <tbody>
+                @foreach (var line in order.LineItems)
+                {
+                    <tr>
+                        <td>
+                            @if (Model.Products.TryGetValue(line.Sku, out var product))
+                            {
+                                <a href="/catalog/@Uri.EscapeDataString(product.Sku)">@product.Name</a>
+                            }
+                            else
+                            {
+                                <span>@line.Sku</span>
+                            }
+                            <br /><span class="muted mono small">@line.Sku</span>
+                        </td>
+                        <td class="num">@Display.Number(line.Quantity)</td>
+                        <td class="num">@Display.Money(line.UnitPrice)</td>
+                        @if (hasLineDiscount)
+                        {
+                            <td class="num">@(line.DiscountPercent is > 0 ? $"{Display.Percent(line.DiscountPercent.Value)} (-{Display.Money(line.DiscountAmount ?? 0m)})" : "")</td>
+                        }
+                        <td class="num">@Display.Money(line.LineTotal - (line.DiscountAmount ?? 0m))</td>
+                    </tr>
+                }
+            </tbody>
+        </table>
+    </div>
+
+    <dl class="totals" data-order-totals>
+        <dt>Subtotal</dt><dd data-total="subtotal">@Display.Money(order.Subtotal)</dd>
+        @if (order.Discount > 0)
+        {
+            <dt>@(order.BulkDiscountApplied ? "Bulk discount" : "Negotiated discount")</dt><dd data-total="discount">-@Display.Money(order.Discount)</dd>
+        }
+        <dt>Sales tax @(rate > 0 ? $"({Display.Percent(rate)})" : "")</dt><dd data-total="tax">@Display.Money(order.Tax)</dd>
+        <dt class="totals__grand">Total</dt><dd class="totals__grand" data-total="total">@Display.Money(order.Total)</dd>
+    </dl>
+</section>
+
+@if (!string.IsNullOrWhiteSpace(order.Notes))
+{
+    <section class="card"><h2>Notes</h2><p>@order.Notes</p></section>
+}
+
+@if (!string.IsNullOrWhiteSpace(order.AttachmentFile))
+{
+    <section class="card" data-order-attachment>
+        <header class="card__head"><h2>Attachment</h2></header>
+        @if (Model.Attachment is { } attachment)
+        {
+            var encoded = Uri.EscapeDataString(attachment.Name);
+            <p>
+                <svg class="icon" aria-hidden="true"><use href="#i-clip" /></svg>
+                <a class="mono" href="/attachments/@encoded">@(attachment.OriginalName ?? attachment.Name)</a>
+                <span class="muted small">@attachment.ContentType · @Display.Bytes(attachment.Length)</span>
+            </p>
+            @if (attachment.IsImage)
+            {
+                <img class="preview preview--image" src="/attachments/@encoded/content" alt="Preview of @attachment.Name" width="640" />
+            }
+            else if (attachment.IsPdf)
+            {
+                <iframe class="preview preview--pdf" src="/attachments/@encoded/content" title="Preview of @attachment.Name"></iframe>
+            }
+            <p class="actions">
+                <a class="btn" href="/attachments/@encoded"><svg class="icon" aria-hidden="true"><use href="#i-search" /></svg>Preview page</a>
+                <a class="btn" href="/attachments/@encoded/download"><svg class="icon" aria-hidden="true"><use href="#i-download" /></svg>Download</a>
+            </p>
+        }
+        else
+        {
+            <p class="muted">The file <span class="mono">@order.AttachmentFile</span> is not in the attachment store.</p>
+        }
+    </section>
+}

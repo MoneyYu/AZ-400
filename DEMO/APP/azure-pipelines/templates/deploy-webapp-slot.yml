@@ -1,0 +1,41 @@
+# 部署到 App Service slot。slotName 空字串或 production 代表正式站台，不會傳 --slot。
+parameters:
+  - name: azureServiceConnection
+    type: string
+  - name: resourceGroup
+    type: string
+  - name: webAppName
+    type: string
+  - name: packagePath
+    type: string
+  - name: slotName
+    type: string
+    default: ""
+  - name: expectedVersion
+    type: string
+    default: ""
+  - name: expectedSha
+    type: string
+    default: ""
+
+steps:
+  - task: AzureCLI@2
+    displayName: Zip-deploy and verify slot
+    inputs:
+      azureSubscription: ${{ parameters.azureServiceConnection }}
+      scriptType: pscore
+      scriptLocation: inlineScript
+      inlineScript: |
+        $zip = Get-Item -Path '${{ parameters.packagePath }}' | Select-Object -First 1
+        if (-not $zip) { throw "Package not found: ${{ parameters.packagePath }}" }
+        $slotArgs = @{}
+        $slot = '${{ parameters.slotName }}'
+        if (-not [string]::IsNullOrWhiteSpace($slot) -and $slot -ne 'production') {
+          $slotArgs.Slot = $slot
+        }
+        ./scripts/Deploy-WebAppSlot.ps1 @slotArgs `
+          -ResourceGroup '${{ parameters.resourceGroup }}' `
+          -WebAppName '${{ parameters.webAppName }}' `
+          -PackagePath $zip.FullName `
+          -ExpectedVersion '${{ parameters.expectedVersion }}' `
+          -ExpectedSha '${{ parameters.expectedSha }}'

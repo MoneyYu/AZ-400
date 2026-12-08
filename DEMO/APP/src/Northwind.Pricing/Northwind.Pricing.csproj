@@ -1,0 +1,29 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <AssemblyName>Northwind.Pricing</AssemblyName>
+    <RootNamespace>Northwind.Pricing</RootNamespace>
+    <Description>Quote, bulk-discount and sales-tax calculations for the Northwind OrderOps classroom demo.</Description>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <WarningsAsErrors>$(WarningsAsErrors);CS1591</WarningsAsErrors>
+    <DebugType>embedded</DebugType>
+  </PropertyGroup>
+
+  <PropertyGroup Label="NuGet package">
+    <!--
+      Version comes from Directory.Build.props (1.0.0) or the command line:
+        dotnet pack src\Northwind.Pricing -c Release -o dist\nupkg -p:Version=1.1.0-beta.1
+      Use SemVer 2.0: 1.1.0 for a release, 1.1.0-beta.1 for a prerelease.
+    -->
+    <IsPackable>true</IsPackable>
+    <PackageId>Northwind.Pricing</PackageId>
+    <Authors>Northwind OrderOps classroom demo</Authors>
+    <PackageTags>pricing;tax;bulk-discount;az-400;demo</PackageTags>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <None Include="README.md" Pack="true" PackagePath="\" />
+  </ItemGroup>
+
+</Project>

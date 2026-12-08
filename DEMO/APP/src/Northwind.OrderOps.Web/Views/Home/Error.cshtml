@@ -1,0 +1,17 @@
+@model ErrorViewModel
+@{
+    ViewData["Title"] = Model.Title;
+}
+<section class="error-page">
+    <p class="error-page__code mono">@Model.StatusCode</p>
+    <h1>@Model.Title</h1>
+    <p class="lead">@Model.Message</p>
+    <p class="actions">
+        <a class="btn btn--primary" href="/">Back to the dashboard</a>
+        <a class="btn" href="/catalog">Browse the catalog</a>
+    </p>
+    @if (!string.IsNullOrEmpty(Model.TraceId))
+    {
+        <p class="muted small">Trace id <span class="mono" data-trace-id>@Model.TraceId</span>. Find it in Application Insights under <em>Transaction search</em>.</p>
+    }
+</section>

@@ -1,0 +1,115 @@
+@model OrderReviewViewModel
+@{
+    ViewData["Title"] = "Review order";
+    ViewData["PersonaReturnPath"] = "/orders/new";
+    var form = Model.Form;
+    var quote = Model.Quote;
+    var pricing = quote.Pricing;
+    var hasDiscount = quote.Lines.Any(line => line.Pricing.DiscountPercent > 0);
+}
+
+<header class="page-head">
+    <div>
+        <p class="eyebrow">New order</p>
+        <h1>Review the quote</h1>
+        <ol class="steps" aria-label="Steps">
+            <li>1 · Enter details</li>
+            <li class="is-current" aria-current="step">2 · Review the quote</li>
+            <li>3 · Order placed</li>
+        </ol>
+    </div>
+</header>
+
+<div class="grid grid--two">
+    <section class="card">
+        <h2>Customer</h2>
+        <p><strong>@form.CustomerName</strong><br />@form.ContactName · @form.ContactEmail@if (!string.IsNullOrWhiteSpace(form.ContactPhone)) { <span> · @form.ContactPhone</span> }</p>
+    </section>
+    <section class="card">
+        <h2>Ship to</h2>
+        <p>@form.AddressLine1<br />@form.City, @form.State @form.PostalCode · @form.Country?.ToUpperInvariant()</p>
+    </section>
+</div>
+
+<section class="card card--flush">
+    <div class="table-wrap">
+        <table class="table" data-review-lines>
+            <thead>
+                <tr>
+                    <th scope="col">Part</th>
+                    <th scope="col" class="num">Quantity</th>
+                    <th scope="col" class="num">Unit price</th>
+                    @if (hasDiscount)
+                    {
+                        <th scope="col" class="num">Discount</th>
+                    }
+                    <th scope="col" class="num">Line total</th>
+                </tr>
+            </thead>
+            <tbody>
+                @foreach (var line in quote.Lines)
+                {
+                    <tr>
+                        <td>@line.Item.Name<br /><span class="muted mono small">@line.Item.Sku</span></td>
+                        <td class="num">@Display.Number(line.Pricing.Quantity)</td>
+                        <td class="num">@Display.Money(line.Pricing.UnitPrice)</td>
+                        @if (hasDiscount)
+                        {
+                            <td class="num">@(line.Pricing.DiscountPercent > 0 ? $"{Display.Percent(line.Pricing.DiscountPercent)} (-{Display.Money(line.Pricing.DiscountAmount)})" : "")</td>
+                        }
+                        <td class="num">@Display.Money(line.Pricing.NetAmount)</td>
+                    </tr>
+                }
+            </tbody>
+        </table>
+    </div>
+
+    <dl class="totals" data-review-totals>
+        <dt>Subtotal</dt><dd data-total="subtotal">@Display.Money(pricing.Subtotal)</dd>
+        @if (pricing.Discount > 0)
+        {
+            <dt>Bulk discount</dt><dd data-total="discount">-@Display.Money(pricing.Discount)</dd>
+        }
+        <dt>Sales tax (@Display.Percent(pricing.TaxRate * 100m) · @pricing.TaxRegion)</dt><dd data-total="tax">@Display.Money(pricing.Tax)</dd>
+        <dt class="totals__grand">Total</dt><dd class="totals__grand" data-total="total">@Display.Money(pricing.Total)</dd>
+    </dl>
+</section>
+
+@if (!quote.BulkDiscountEnabled)
+{
+    <p class="note" data-bulk-off>Volume pricing is not switched on for you; every unit is priced at the list price.</p>
+}
+
+<form method="post" asp-controller="Orders" asp-action="Place" class="order-form" data-order-form="review">
+    <input type="hidden" name="CustomerName" value="@form.CustomerName" />
+    <input type="hidden" name="ContactName" value="@form.ContactName" />
+    <input type="hidden" name="ContactEmail" value="@form.ContactEmail" />
+    <input type="hidden" name="ContactPhone" value="@form.ContactPhone" />
+    <input type="hidden" name="AddressLine1" value="@form.AddressLine1" />
+    <input type="hidden" name="City" value="@form.City" />
+    <input type="hidden" name="State" value="@form.State" />
+    <input type="hidden" name="PostalCode" value="@form.PostalCode" />
+    <input type="hidden" name="Country" value="@form.Country" />
+    <input type="hidden" name="Notes" value="@form.Notes" />
+    <input type="hidden" name="AttachmentFile" value="@Model.AttachmentName" />
+    @for (var index = 0; index < quote.Lines.Count; index++)
+    {
+        <input type="hidden" name="Lines[@index].Sku" value="@quote.Lines[index].Item.Sku" />
+        <input type="hidden" name="Lines[@index].Quantity" value="@quote.Lines[index].Pricing.Quantity" />
+    }
+
+    @if (!string.IsNullOrWhiteSpace(Model.AttachmentName))
+    {
+        <p class="muted"><svg class="icon" aria-hidden="true"><use href="#i-clip" /></svg>Attachment: <span class="mono">@Model.AttachmentName</span></p>
+    }
+    @if (!string.IsNullOrWhiteSpace(form.Notes))
+    {
+        <p class="muted">Notes: @form.Notes</p>
+    }
+
+    <p class="actions">
+        <button class="btn btn--primary" type="submit" data-place>Place order</button>
+        <button class="btn" type="button" data-history-back hidden>Back to edit</button>
+        <a class="btn btn--ghost" href="/orders/new">Start over</a>
+    </p>
+</form>

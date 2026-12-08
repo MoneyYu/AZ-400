@@ -1,0 +1,77 @@
+@model AttachmentsViewModel
+@{
+    ViewData["Title"] = "Attachments";
+    ViewData["PersonaReturnPath"] = "/attachments";
+    var uploadError = Model.Errors.Values.SelectMany(messages => messages).FirstOrDefault();
+}
+
+<header class="page-head">
+    <div>
+        <p class="eyebrow">Attachments</p>
+        <h1>Purchase orders and inspection reports</h1>
+        <p class="lead">Files that belong to orders. Sample files ship with the app; uploads are stored in @(Settings.UseAzureStorage ? "Azure Blob Storage" : "the local App_Data folder").</p>
+    </div>
+</header>
+
+@if (uploadError is not null)
+{
+    <div class="alert alert--error" role="alert" data-upload-error>
+        <svg class="icon" aria-hidden="true"><use href="#i-alert" /></svg>
+        <div><strong>The upload was refused.</strong> <span>@uploadError</span></div>
+    </div>
+}
+
+<section class="card">
+    <header class="card__head"><h2>Upload a file</h2></header>
+    <form method="post" asp-controller="Attachments" asp-action="Upload" enctype="multipart/form-data" class="upload" data-upload-form>
+        <label class="field field--grow">
+            <span>File</span>
+            <input type="file" name="file" accept=".pdf,.png,.jpg,.jpeg,application/pdf,image/png,image/jpeg" required />
+        </label>
+        <button class="btn btn--primary" type="submit"><svg class="icon" aria-hidden="true"><use href="#i-upload" /></svg>Upload</button>
+    </form>
+    <p class="muted small">Allowed: @AttachmentRules.AllowedExtensionsText · up to @Display.Bytes(Model.MaxUploadBytes). The content must match the file type.</p>
+</section>
+
+<section class="card card--flush">
+    <div class="table-wrap">
+        <table class="table" data-attachments-table>
+            <thead>
+                <tr>
+                    <th scope="col">File</th>
+                    <th scope="col">Type</th>
+                    <th scope="col" class="num">Size</th>
+                    <th scope="col">Source</th>
+                    <th scope="col"><span class="visually-hidden">Actions</span></th>
+                </tr>
+            </thead>
+            <tbody>
+                @foreach (var item in Model.Items)
+                {
+                    var encoded = Uri.EscapeDataString(item.Name);
+                    <tr data-attachment="@item.Name">
+                        <td>
+                            <a class="mono" href="/attachments/@encoded">@(item.OriginalName ?? item.Name)</a>
+                            @if (item.OriginalName is not null)
+                            {
+                                <br /><span class="muted small mono">@item.Name</span>
+                            }
+                        </td>
+                        <td>@item.ContentType</td>
+                        <td class="num">@Display.Bytes(item.Length)</td>
+                        <td><span class="chip @(item.IsSample ? "chip--off" : "chip--new")">@(item.IsSample ? "sample" : "uploaded")</span></td>
+                        <td class="num">
+                            <a href="/attachments/@encoded">Preview</a>
+                            <span class="sep" aria-hidden="true">·</span>
+                            <a href="/attachments/@encoded/download">Download</a>
+                        </td>
+                    </tr>
+                }
+                @if (Model.Items.Count == 0)
+                {
+                    <tr><td colspan="5" class="muted">No attachments yet.</td></tr>
+                }
+            </tbody>
+        </table>
+    </div>
+</section>

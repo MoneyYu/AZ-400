@@ -1,0 +1,36 @@
+# M02：CI。NuGet cache、TRX、Cobertura 與 ZIP 在 templates/dotnet-build.yml。
+# 這支不部署。執行前不需要 service connection。
+trigger:
+  branches:
+    include:
+      - main
+      - master
+pr:
+  branches:
+    include:
+      - main
+      - master
+
+pool:
+  vmImage: ubuntu-latest
+
+parameters:
+  - name: version
+    displayName: Package version
+    type: string
+    default: auto
+
+variables:
+  buildConfiguration: Release
+
+stages:
+  - stage: Build
+    displayName: Build test package
+    jobs:
+      - job: Build
+        displayName: Build test package
+        steps:
+          - template: templates/dotnet-build.yml
+            parameters:
+              configuration: $(buildConfiguration)
+              version: ${{ parameters.version }}

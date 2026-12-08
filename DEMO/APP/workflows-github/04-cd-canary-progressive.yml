@@ -1,0 +1,136 @@
+# 匯出後路徑：.github/workflows/04-cd-canary-progressive.yml
+# M04：對 production hostname 做 slot traffic routing（10% 再 50%）。
+# 不要打 canary slot 自己的網址，那個網址不會經過流量比例。
+# 直方圖由 scripts/Invoke-DemoTraffic.ps1 印出，且不送 cookie。
+name: 04 CD canary progressive
+
+on:
+  workflow_dispatch:
+    inputs:
+      action:
+        description: route shifts traffic. rollback clears the routing rule.
+        type: choice
+        options:
+          - route
+          - rollback
+        default: route
+
+permissions:
+  contents: read
+
+jobs:
+  route-10:
+    if: inputs.action == 'route'
+    runs-on: ubuntu-latest
+    environment: canary
+    steps:
+      - uses: actions/checkout@v4
+      - uses: azure/login@v2
+        with:
+          creds: ${{ secrets.AZURE_CREDENTIALS }}
+      - name: Route 10 percent to canary
+        shell: pwsh
+        env:
+          AZURE_RESOURCE_GROUP: ${{ vars.AZURE_RESOURCE_GROUP }}
+          AZURE_WEBAPP_NAME: ${{ vars.AZURE_WEBAPP_NAME }}
+          AZURE_WEBAPP_BASE_URL: ${{ vars.AZURE_WEBAPP_BASE_URL }}
+        run: |
+          ./scripts/Deploy-WebAppSlot.ps1 `
+            -ResourceGroup $env:AZURE_RESOURCE_GROUP `
+            -WebAppName $env:AZURE_WEBAPP_NAME `
+            -Slot canary `
+            -VerifyOnly
+          $productionInfo = Invoke-RestMethod "$($env:AZURE_WEBAPP_BASE_URL)/api/info?x-ms-routing-name=self"
+          $canaryHost = az webapp show `
+            --resource-group $env:AZURE_RESOURCE_GROUP `
+            --name $env:AZURE_WEBAPP_NAME `
+            --slot canary `
+            --query defaultHostName `
+            --output tsv
+          if ($LASTEXITCODE -ne 0) { throw "Could not discover the canary hostname." }
+          $canaryInfo = Invoke-RestMethod "https://$($canaryHost.Trim())/api/info"
+          az webapp traffic-routing set `
+            --resource-group $env:AZURE_RESOURCE_GROUP `
+            --name $env:AZURE_WEBAPP_NAME `
+            --distribution canary=10
+          if ($LASTEXITCODE -ne 0) { throw "Could not set 10% canary routing." }
+          ./scripts/Invoke-DemoTraffic.ps1 `
+            -BaseUrl $env:AZURE_WEBAPP_BASE_URL `
+            -Path /api/info `
+            -MaxRequests 120 `
+            -FailUnderPercent 95 `
+            -ExpectedSlots @($productionInfo.slot, $canaryInfo.slot) `
+            -ExpectedVersions @($productionInfo.version, $canaryInfo.version) `
+            -ExpectedShas @($productionInfo.gitSha, $canaryInfo.gitSha) `
+            -ExpectedRevisions @(
+              "$($productionInfo.slot)|$($productionInfo.version)|$($productionInfo.gitSha)",
+              "$($canaryInfo.slot)|$($canaryInfo.version)|$($canaryInfo.gitSha)"
+            ) `
+            -RequireSlot $canaryInfo.slot
+
+  route-50:
+    needs: route-10
+    if: inputs.action == 'route'
+    runs-on: ubuntu-latest
+    environment: canary
+    steps:
+      - uses: actions/checkout@v4
+      - uses: azure/login@v2
+        with:
+          creds: ${{ secrets.AZURE_CREDENTIALS }}
+      - name: Route 50 percent to canary
+        shell: pwsh
+        env:
+          AZURE_RESOURCE_GROUP: ${{ vars.AZURE_RESOURCE_GROUP }}
+          AZURE_WEBAPP_NAME: ${{ vars.AZURE_WEBAPP_NAME }}
+          AZURE_WEBAPP_BASE_URL: ${{ vars.AZURE_WEBAPP_BASE_URL }}
+        run: |
+          $productionInfo = Invoke-RestMethod "$($env:AZURE_WEBAPP_BASE_URL)/api/info?x-ms-routing-name=self"
+          $canaryHost = az webapp show `
+            --resource-group $env:AZURE_RESOURCE_GROUP `
+            --name $env:AZURE_WEBAPP_NAME `
+            --slot canary `
+            --query defaultHostName `
+            --output tsv
+          if ($LASTEXITCODE -ne 0) { throw "Could not discover the canary hostname." }
+          $canaryInfo = Invoke-RestMethod "https://$($canaryHost.Trim())/api/info"
+          az webapp traffic-routing set `
+            --resource-group $env:AZURE_RESOURCE_GROUP `
+            --name $env:AZURE_WEBAPP_NAME `
+            --distribution canary=50
+          if ($LASTEXITCODE -ne 0) { throw "Could not set 50% canary routing." }
+          ./scripts/Invoke-DemoTraffic.ps1 `
+            -BaseUrl $env:AZURE_WEBAPP_BASE_URL `
+            -Path /api/info `
+            -MaxRequests 80 `
+            -FailUnderPercent 95 `
+            -ExpectedSlots @($productionInfo.slot, $canaryInfo.slot) `
+            -ExpectedVersions @($productionInfo.version, $canaryInfo.version) `
+            -ExpectedShas @($productionInfo.gitSha, $canaryInfo.gitSha) `
+            -ExpectedRevisions @(
+              "$($productionInfo.slot)|$($productionInfo.version)|$($productionInfo.gitSha)",
+              "$($canaryInfo.slot)|$($canaryInfo.version)|$($canaryInfo.gitSha)"
+            ) `
+            -RequireSlot $canaryInfo.slot `
+            -MinRequiredSlotRequests 5
+
+  rollback:
+    needs: [route-10, route-50]
+    if: always() && (inputs.action == 'rollback' || contains(needs.*.result, 'failure'))
+    runs-on: ubuntu-latest
+    environment: production
+    steps:
+      - uses: azure/login@v2
+        with:
+          creds: ${{ secrets.AZURE_CREDENTIALS }}
+      - name: Clear canary routing
+        shell: pwsh
+        env:
+          AZURE_RESOURCE_GROUP: ${{ vars.AZURE_RESOURCE_GROUP }}
+          AZURE_WEBAPP_NAME: ${{ vars.AZURE_WEBAPP_NAME }}
+        run: |
+          az webapp traffic-routing clear `
+            --resource-group $env:AZURE_RESOURCE_GROUP `
+            --name $env:AZURE_WEBAPP_NAME
+          if ($LASTEXITCODE -ne 0) { throw "Could not clear traffic routing." }
+          Write-Host "Production hostname now receives 100% production-slot traffic."

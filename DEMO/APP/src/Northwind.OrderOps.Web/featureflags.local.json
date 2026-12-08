@@ -1,0 +1,37 @@
+{
+  "feature_management": {
+    "feature_flags": [
+      {
+        "id": "BulkDiscountCalculator",
+        "description": "Prices orders with the Northwind.Pricing bulk discount tiers. Off: list price only.",
+        "enabled": false
+      },
+      {
+        "id": "ExpressCheckoutUI",
+        "description": "One-page express checkout, prefilled from the last order. Rolled out to the Beta group, the user beta and 50% of everyone else.",
+        "enabled": true,
+        "conditions": {
+          "client_filters": [
+            {
+              "name": "Microsoft.Targeting",
+              "parameters": {
+                "Audience": {
+                  "Users": [ "beta" ],
+                  "Groups": [
+                    { "Name": "Beta", "RolloutPercentage": 100 }
+                  ],
+                  "DefaultRolloutPercentage": 50
+                }
+              }
+            }
+          ]
+        }
+      },
+      {
+        "id": "DarkLaunchRecommendations",
+        "description": "Runs the recommendation ranking in the background and only measures it. Nothing changes on screen.",
+        "enabled": true
+      }
+    ]
+  }
+}
