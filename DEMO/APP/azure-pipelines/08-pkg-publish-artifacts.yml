@@ -68,6 +68,8 @@ stages:
 
           - task: PowerShell@2
             displayName: Push package with dotnet CLI
+            env:
+              SYSTEM_ACCESSTOKEN: $(System.AccessToken)
             inputs:
               pwsh: true
               targetType: inline
@@ -77,7 +79,7 @@ stages:
                 $feed = "https://pkgs.dev.azure.com/$orgName/${{ parameters.project }}/_packaging/${{ parameters.feedName }}/nuget/v3/index.json"
                 dotnet nuget push 'dist/nupkg/*.nupkg' `
                   --source $feed `
-                  --api-key AzureArtifacts `
+                  --api-key $env:SYSTEM_ACCESSTOKEN `
                   --skip-duplicate
                 if ($LASTEXITCODE -ne 0) { throw "dotnet nuget push failed." }
 
