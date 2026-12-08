@@ -1,0 +1,36 @@
+# 語意 smoke test：/health/ready 必須 200，/api/info 的 version 與 gitSha 必須符合這次成品。
+parameters:
+  - name: azureServiceConnection
+    type: string
+  - name: resourceGroup
+    type: string
+  - name: webAppName
+    type: string
+  - name: slotName
+    type: string
+    default: ""
+  - name: expectedVersion
+    type: string
+    default: ""
+  - name: expectedSha
+    type: string
+    default: $(Build.SourceVersion)
+
+steps:
+  - task: AzureCLI@2
+    displayName: Smoke test health and /api/info
+    inputs:
+      azureSubscription: ${{ parameters.azureServiceConnection }}
+      scriptType: pscore
+      scriptLocation: inlineScript
+      inlineScript: |
+        $slotArgs = @{}
+        $slot = '${{ parameters.slotName }}'
+        if (-not [string]::IsNullOrWhiteSpace($slot) -and $slot -ne 'production') {
+          $slotArgs.Slot = $slot
+        }
+        ./scripts/Deploy-WebAppSlot.ps1 -VerifyOnly @slotArgs `
+          -ResourceGroup '${{ parameters.resourceGroup }}' `
+          -WebAppName '${{ parameters.webAppName }}' `
+          -ExpectedVersion '${{ parameters.expectedVersion }}' `
+          -ExpectedSha '${{ parameters.expectedSha }}'

@@ -11,6 +11,13 @@
 > 等級：Advanced｜官方時長：4 days｜目前架構：8 個 Learning Paths、47 個 Modules<br/>
 > 內容確認日：2026-12-07
 
+:::info
+**Northwind OrderOps Demo 操作手冊**
+
+- [English: AZ-400 Demo Environment](demo-environment.md)
+- [繁體中文：AZ-400 Demo 環境](demo-environment.zh-TW.md)
+:::
+
 :::warning
 **課程與認證生命週期提醒**
 
@@ -38,7 +45,7 @@ AZ-400T00-A 教的是跨 Azure DevOps 與 GitHub 的 DevOps 系統設計與實�
 
 - repository 中的 `AZ-400.md` 是保留的歷史參考快照，不是本次主學員頁面。
 - 新的 `README.md` 以目前 8 個 Learning Paths 的 `M01`-`M08` 架構為準。
-- 舊版 AZ-400 的 `M01`-`M20` Lab 編號、`DEMO/Mxx`、`TERRAFORM/MODxx` 與現在的 `M01`-`M08` **不是同一套編號**，請以主題對應，不可依數字直接配對。
+- 舊版 AZ-400 的 `M01`-`M20` Lab 編號、`legacy/DEMO/Mxx`、`legacy/TERRAFORM/MODxx` 與現在的 `M01`-`M08` **不是同一套編號**，請以主題對應，不可依數字直接配對。
 - 舊官方 Lab repo `MicrosoftLearning/AZ400-DesigningandImplementingMicrosoftDevOpsSolutions` 已封存；目前 Lab 入口改用 [MicrosoftLearning/mslearn-devops](https://microsoftlearning.github.io/mslearn-devops/)。
 - [Azure DevOps Demo Generator 已停止投資與功能更新](https://learn.microsoft.com/en-us/azure/devops/demo-gen/?view=azure-devops)。舊練習若依賴 Demo Generator，改用 Azure DevOps CLI、REST API、手動建立 Project，或 repository 中目前仍有效的 sample repo。
 
@@ -335,8 +342,8 @@ AZ-400T00-A 教的是跨 Azure DevOps 與 GitHub 的 DevOps 系統設計與實�
 
 **Demo / Lab**
 
-- 比較同一組 resource 的 Bicep module 與 ARM JSON，搭配 `what-if`。
-- 現有 repository 的 `DEMO/M07` 與 `TERRAFORM/` 可作歷史示範，但先檢查 provider version、region、credentials、hardcoded targets 與安全設定。
+- 比較 `DEMO/APP/infra/bicep/`、`az bicep build` 的 ARM JSON 與現行 `TERRAFORM/`，搭配 `what-if`。
+- `legacy/DEMO/M07` 與 `legacy/TERRAFORM/` 僅供歷史對照；現行備援一律使用根目錄 `TERRAFORM/`。
 - 使用 `mslearn-devops/intermediate/01`、`advanced/02`、`advanced/07`。
 
 **常見問題 / 坑**
@@ -507,9 +514,9 @@ Legacy request process retained for existing organizations: https://aka.ms/azpip
 
 ### 7.3 Demo / repository
 
-- [ ] `DEMO/TestifyZeroDowntime.ps1` 是長時間 polling 範例，不能當靜態測試執行。
-- [ ] `TERRAFORM/` 是舊版 AzureRM / demo stack；使用前先檢查 provider、region、name collision、policy、credentials 與變更範圍。
-- [ ] `PULUMI/` 是獨立 `netcoreapp3.1` demo，不是 Web UI；使用前需獨立準備 SDK / NuGet。
+- [ ] `DEMO/APP/scripts/Generate-DemoData.ps1` 會對真實端點送請求與建立訂單，不能當靜態測試執行。
+- [ ] 現行 `TERRAFORM/` 是 Northwind OrderOps 備援環境；`legacy/DEMO/TestifyZeroDowntime.ps1` 與舊 AzureRM/Pulumi 內容只供歷史參考。
+- [ ] `legacy/PULUMI/` 是獨立 `netcoreapp3.1` demo，不是 Web UI；不是目前 Demo 驗證範圍。
 - [ ] 不要在公開 repository 的 issue、PR、comment、README 或 teaching guide 放真實 tenant / subscription ID、token、password、實際 key。
 
 ### 7.4 文件與學員溝通

@@ -1,0 +1,149 @@
+@using Microsoft.AspNetCore.WebUtilities
+@{
+    var states = await Features.SnapshotAsync();
+    var persona = states.Persona;
+    var banner = Options.CurrentValue.SiteBanner;
+    var diagnosticsOn = DiagnosticsMonitor.CurrentValue.IsEnabled;
+    var title = ViewData["Title"] as string;
+}
+@functions {
+    private bool OnErrorPage => Context.Request.Path.StartsWithSegments("/error", StringComparison.OrdinalIgnoreCase);
+
+    private bool Active(string prefix) => prefix == "/"
+        ? Context.Request.Path == "/"
+        : Context.Request.Path.StartsWithSegments(prefix, StringComparison.OrdinalIgnoreCase);
+
+    // The page that "switch persona" returns to; result pages of a POST name a GET page in ViewData.
+    private string PersonaLink(string personaId)
+    {
+        var path = ViewData["PersonaReturnPath"] as string ?? (OnErrorPage ? "/" : Context.Request.Path.Value ?? "/");
+        var query = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase);
+
+        if (HttpMethods.IsGet(Context.Request.Method) && !OnErrorPage && ViewData["PersonaReturnPath"] is null)
+        {
+            foreach (var pair in Context.Request.Query)
+            {
+                if (pair.Key is not ("persona" or "placed" or "uploaded"))
+                {
+                    query[pair.Key] = pair.Value.ToString();
+                }
+            }
+        }
+
+        query["persona"] = personaId;
+        return QueryHelpers.AddQueryString(path, query);
+    }
+}
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="light" />
+    <title>@(string.IsNullOrEmpty(title) ? "" : title + " · ")Northwind OrderOps</title>
+    <link rel="icon" type="image/svg+xml" href="~/img/favicon.svg" />
+    <link rel="stylesheet" href="~/css/site.css" asp-append-version="true" />
+</head>
+<body data-persona="@persona.Id" data-express="@(states.Express ? "on" : "off")">
+    <partial name="_Sprite" />
+    <a class="skip-link" href="#main">Skip to content</a>
+
+    @if (!string.IsNullOrWhiteSpace(banner))
+    {
+        <div class="site-banner" role="status" data-site-banner>
+            <svg class="icon" aria-hidden="true"><use href="#i-pulse" /></svg>
+            <span>@banner</span>
+        </div>
+    }
+
+    <header class="site-header">
+        <div class="container site-header__bar">
+            <a class="brand" href="/" aria-label="Northwind OrderOps home">
+                <svg class="brand__mark" viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="7" /><path d="M8 22V10l16 12V10" /></svg>
+                <span class="brand__name">Northwind <strong>OrderOps</strong></span>
+            </a>
+
+            <nav class="main-nav" aria-label="Main">
+                <a href="/" class="@(Active("/") ? "is-active" : null)"><svg class="icon" aria-hidden="true"><use href="#i-home" /></svg>Dashboard</a>
+                <a href="/catalog" class="@(Active("/catalog") ? "is-active" : null)"><svg class="icon" aria-hidden="true"><use href="#i-box" /></svg>Catalog</a>
+                <a href="/orders" class="@(Active("/orders") && !Active("/orders/new") && !Active("/orders/review") ? "is-active" : null)"><svg class="icon" aria-hidden="true"><use href="#i-list" /></svg>Orders</a>
+                <a href="/attachments" class="@(Active("/attachments") ? "is-active" : null)"><svg class="icon" aria-hidden="true"><use href="#i-clip" /></svg>Attachments</a>
+                <a href="/flags" class="@(Active("/flags") ? "is-active" : null)"><svg class="icon" aria-hidden="true"><use href="#i-flag" /></svg>Flags</a>
+                <a href="/keyvault" class="@(Active("/keyvault") ? "is-active" : null)"><svg class="icon" aria-hidden="true"><use href="#i-key" /></svg>Key Vault</a>
+                @if (diagnosticsOn)
+                {
+                    <a href="/diagnostics" class="@(Active("/diagnostics") ? "is-active" : null)"><svg class="icon" aria-hidden="true"><use href="#i-pulse" /></svg>Diagnostics</a>
+                }
+            </nav>
+
+            <div class="header-actions">
+                @if (states.Express)
+                {
+                    <a class="btn btn--accent" href="/orders/new" data-express-pill title="ExpressCheckoutUI is on for @persona.DisplayName">
+                        <svg class="icon" aria-hidden="true"><use href="#i-bolt" /></svg>Express checkout
+                    </a>
+                }
+                else
+                {
+                    <a class="btn btn--primary" href="/orders/new"><svg class="icon" aria-hidden="true"><use href="#i-plus" /></svg>New order</a>
+                }
+            </div>
+        </div>
+
+        <div class="site-header__meta">
+            <div class="container meta-row">
+                <div class="persona-switch" role="group" aria-label="Demo persona">
+                    <span class="persona-switch__label">Viewing as</span>
+                    @foreach (var candidate in DemoPersonas.All)
+                    {
+                        <a class="persona-btn @(candidate.Id == persona.Id ? "is-active" : null)" href="@PersonaLink(candidate.Id)" data-persona-link="@candidate.Id" aria-current="@(candidate.Id == persona.Id ? "true" : null)">
+                            <span class="avatar avatar--@candidate.Id" aria-hidden="true">@candidate.Initial</span>@candidate.DisplayName
+                        </a>
+                    }
+                    <span class="persona-switch__hint" data-persona-label>@persona.Label</span>
+                </div>
+
+                <ul class="build-badges" aria-label="Build">
+                    <li class="badge badge--version" title="Version" data-build="version">v@(Build.Version)</li>
+                    <li class="badge badge--sha mono" title="Commit @Build.GitSha" data-build="sha">@Build.GitShaShort</li>
+                    <li class="badge badge--slot badge--slot-@Build.Slot" title="Deployment slot" data-build="slot">slot: @Build.Slot</li>
+                    <li class="badge badge--env" title="ASP.NET Core environment" data-build="environment">@Build.Environment</li>
+                </ul>
+
+                <partial name="_FlagBar" model="states" />
+            </div>
+        </div>
+    </header>
+
+    <main id="main" class="container page">
+        @RenderBody()
+    </main>
+
+    <footer class="site-footer">
+        <div class="container site-footer__inner">
+            <p class="site-footer__build">
+                <strong>Northwind OrderOps</strong>
+                <span class="mono" data-footer="version">v@(Build.Version)</span>
+                <span class="sep" aria-hidden="true">·</span>
+                <span class="mono" data-footer="sha" title="@Build.GitSha">@Build.GitShaShort</span>
+                <span class="sep" aria-hidden="true">·</span>
+                <span data-footer="slot">slot @Build.Slot</span>
+                <span class="sep" aria-hidden="true">·</span>
+                <span data-footer="environment">@Build.Environment</span>
+                <span class="sep" aria-hidden="true">·</span>
+                <span data-footer="pricing">Northwind.Pricing @Build.PricingVersion (@Build.PricingSource)</span>
+            </p>
+            <partial name="_FlagBar" model="states" />
+            <p class="site-footer__links">
+                Classroom demo with fictional data.
+                <a href="/api/info">/api/info</a>
+                <a href="/health/ready">/health/ready</a>
+                <a href="/flags">Feature flags</a>
+            </p>
+        </div>
+    </footer>
+
+    <script src="~/js/site.js" asp-append-version="true" defer></script>
+    @await RenderSectionAsync("Scripts", required: false)
+</body>
+</html>

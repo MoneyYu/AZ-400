@@ -1,0 +1,14 @@
+@model Northwind.OrderOps.Web.Features.FeatureStates
+@* The three feature flags for the current persona. Everything inside data-flag-bar is allowed to differ when a flag changes. *@
+<ul class="flag-bar" data-flag-bar aria-label="Feature flags for @Model.Persona.DisplayName">
+    @foreach (var feature in FeatureNames.All)
+    {
+        var on = Model.IsEnabled(feature);
+        var info = FeatureNames.Describe(feature);
+        <li class="flag-chip @(on ? "is-on" : "is-off")" data-flag="@feature" data-state="@(on ? "on" : "off")" title="@info.Description">
+            <span class="flag-chip__dot" aria-hidden="true"></span>
+            <span class="flag-chip__name">@feature</span>
+            <span class="flag-chip__state">@(on ? "ON" : "OFF")</span>
+        </li>
+    }
+</ul>

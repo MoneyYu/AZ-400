@@ -1,0 +1,54 @@
+# 匯出後路徑：.github/workflows/05-cd-aks-deploy.yml
+# M02/M04 選用附錄。只有手動觸發。deployment / container 名稱需與 infra/k8s 一致。
+name: 05 CD AKS deploy
+
+on:
+  workflow_dispatch:
+    inputs:
+      image:
+        description: Full image reference, for example registry.azurecr.io/northwind-orderops:sha
+        type: string
+        required: true
+      deployment-name:
+        description: Kubernetes deployment name
+        type: string
+        default: northwind-orderops
+      container-name:
+        description: Container name inside the deployment
+        type: string
+        default: web
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    environment: aks
+    steps:
+      - uses: actions/checkout@v4
+      - uses: azure/login@v2
+        with:
+          creds: ${{ secrets.AZURE_CREDENTIALS }}
+      - name: Apply manifests and roll the image
+        shell: pwsh
+        env:
+          AZURE_RESOURCE_GROUP: ${{ vars.AZURE_RESOURCE_GROUP }}
+          AKS_NAME: ${{ vars.AKS_NAME }}
+          IMAGE: ${{ inputs.image }}
+          DEPLOYMENT_NAME: ${{ inputs.deployment-name }}
+          CONTAINER_NAME: ${{ inputs.container-name }}
+        run: |
+          if ([string]::IsNullOrWhiteSpace($env:AKS_NAME)) { throw "Set repository variable AKS_NAME." }
+          if ([string]::IsNullOrWhiteSpace($env:IMAGE)) { throw "Pass the class image reference." }
+          az aks get-credentials --resource-group $env:AZURE_RESOURCE_GROUP --name $env:AKS_NAME --overwrite-existing
+          if ($LASTEXITCODE -ne 0) { throw "az aks get-credentials failed." }
+          kubectl apply -k infra/k8s
+          if ($LASTEXITCODE -ne 0) { throw "kubectl apply failed. Check infra/k8s." }
+          kubectl set image "deployment/$($env:DEPLOYMENT_NAME)" "$($env:CONTAINER_NAME)=$($env:IMAGE)"
+          if ($LASTEXITCODE -ne 0) {
+            kubectl get deploy -o wide
+            throw "kubectl set image failed. Match deployment-name and container-name to infra/k8s."
+          }
+          kubectl rollout status "deployment/$($env:DEPLOYMENT_NAME)" --timeout=180s
+          if ($LASTEXITCODE -ne 0) { throw "Rollout did not become ready." }

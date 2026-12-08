@@ -1,0 +1,92 @@
+# M05：PR 只驗證；手動 stage 執行 plan / what-if。
+# 真正的 apply/destroy 保持在講師同一個本機 state workspace，避免 hosted job 結束後 state 消失。
+trigger: none
+pr:
+  branches:
+    include:
+      - main
+      - master
+
+pool:
+  vmImage: ubuntu-latest
+
+parameters:
+  - name: azureServiceConnection
+    displayName: Azure service connection
+    type: string
+    default: <azure-service-connection>
+  - name: resourceGroup
+    displayName: Resource group for Bicep what-if / deploy
+    type: string
+    default: <resource-group>
+  - name: groupPostfix
+    displayName: Terraform group_postfix
+    type: string
+    default: demo
+  - name: action
+    displayName: validate or plan
+    type: string
+    default: validate
+    values:
+      - validate
+      - plan
+
+stages:
+  - stage: Validate
+    displayName: fmt validate bicep build
+    jobs:
+      - job: Validate
+        steps:
+          - script: |
+              set -euo pipefail
+              version=$(curl -fsSL https://checkpoint-api.hashicorp.com/v1/check/terraform | jq -r .current_version)
+              curl -fsSL "https://releases.hashicorp.com/terraform/${version}/terraform_${version}_linux_amd64.zip" -o terraform.zip
+              unzip -o terraform.zip
+              sudo mv terraform /usr/local/bin/terraform
+              terraform version
+            displayName: Install Terraform
+          - script: |
+              terraform -chdir=TERRAFORM fmt -check
+              terraform -chdir=TERRAFORM init -backend=false
+              terraform -chdir=TERRAFORM validate
+            displayName: Terraform fmt and validate
+          - task: PowerShell@2
+            displayName: Bicep build
+            inputs:
+              pwsh: true
+              targetType: inline
+              script: |
+                New-Item -ItemType Directory -Force -Path dist | Out-Null
+                az bicep install
+                az bicep build --file infra/bicep/main.bicep --outfile dist/main.json
+                if ($LASTEXITCODE -ne 0) { throw "az bicep build failed." }
+
+  - stage: Plan
+    displayName: plan and what-if
+    dependsOn: Validate
+    condition: and(succeeded(), ne('${{ parameters.action }}', 'validate'))
+    jobs:
+      - job: Plan
+        steps:
+          - script: |
+              set -euo pipefail
+              version=$(curl -fsSL https://checkpoint-api.hashicorp.com/v1/check/terraform | jq -r .current_version)
+              curl -fsSL "https://releases.hashicorp.com/terraform/${version}/terraform_${version}_linux_amd64.zip" -o terraform.zip
+              unzip -o terraform.zip
+              sudo mv terraform /usr/local/bin/terraform
+            displayName: Install Terraform
+          - task: AzureCLI@2
+            displayName: Terraform plan and Bicep what-if
+            inputs:
+              azureSubscription: ${{ parameters.azureServiceConnection }}
+              scriptType: pscore
+              scriptLocation: inlineScript
+              inlineScript: |
+                $env:ARM_SUBSCRIPTION_ID = (az account show --query id -o tsv).Trim()
+                terraform -chdir=TERRAFORM init -backend=false
+                terraform -chdir=TERRAFORM plan -input=false -lock=false -var "group_postfix=${{ parameters.groupPostfix }}"
+                if ($LASTEXITCODE -ne 0) { throw "terraform plan failed." }
+                $whatIf = @('deployment','group','what-if','--resource-group','${{ parameters.resourceGroup }}','--template-file','infra/bicep/main.bicep')
+                if (Test-Path infra/bicep/main.bicepparam) { $whatIf += @('--parameters','infra/bicep/main.bicepparam') }
+                az @whatIf
+                if ($LASTEXITCODE -ne 0) { throw "az deployment group what-if failed." }

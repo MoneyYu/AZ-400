@@ -1,0 +1,111 @@
+# 匯出後路徑：.github/workflows/_reusable-dotnet-build.yml
+# M02/M03：restore、build、test、打包同一份 ZIP。01 與 CD 都呼叫這支，避免各寫一套。
+name: Reusable .NET build
+
+on:
+  workflow_call:
+    inputs:
+      version:
+        description: SemVer stamped into the zip. Empty uses 1.0.<run_number>.
+        type: string
+        required: false
+        default: ""
+      configuration:
+        description: Debug or Release
+        type: string
+        required: false
+        default: Release
+      commit-sha:
+        description: Full git SHA. Empty uses github.sha.
+        type: string
+        required: false
+        default: ""
+      skip-tests:
+        description: Skip dotnet test. CD should leave this false.
+        type: boolean
+        required: false
+        default: false
+    outputs:
+      version:
+        description: Version stamped into the zip
+        value: ${{ jobs.build.outputs.version }}
+      commit-sha:
+        description: SHA stamped into the zip
+        value: ${{ jobs.build.outputs.commit-sha }}
+      package-name:
+        description: Zip file name under dist/
+        value: ${{ jobs.build.outputs.package-name }}
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      commit-sha: ${{ steps.meta.outputs.sha }}
+      package-name: ${{ steps.meta.outputs.package-name }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "10.0.x"
+
+      - name: Cache NuGet packages
+        uses: actions/cache@v4
+        with:
+          path: ~/.nuget/packages
+          key: nuget-${{ runner.os }}-${{ hashFiles('**/*.csproj', '**/*.props') }}
+          restore-keys: nuget-${{ runner.os }}-
+
+      - name: Resolve version and SHA
+        id: meta
+        shell: pwsh
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+          INPUT_SHA: ${{ inputs.commit-sha }}
+          RUN_NUMBER: ${{ github.run_number }}
+          GITHUB_SHA: ${{ github.sha }}
+        run: |
+          $version = $env:INPUT_VERSION
+          if ([string]::IsNullOrWhiteSpace($version)) { $version = "1.0.$($env:RUN_NUMBER)" }
+          $sha = $env:INPUT_SHA
+          if ([string]::IsNullOrWhiteSpace($sha)) { $sha = $env:GITHUB_SHA }
+          "version=$version" >> $env:GITHUB_OUTPUT
+          "sha=$sha" >> $env:GITHUB_OUTPUT
+          "package-name=northwind-orderops-$version.zip" >> $env:GITHUB_OUTPUT
+
+      - name: Build, test, and package
+        shell: pwsh
+        env:
+          PACKAGE_VERSION: ${{ steps.meta.outputs.version }}
+          PACKAGE_SHA: ${{ steps.meta.outputs.sha }}
+          SKIP_TESTS: ${{ inputs.skip-tests }}
+          PACKAGE_CONFIGURATION: ${{ inputs.configuration }}
+        run: |
+          $args = @{
+            Version = $env:PACKAGE_VERSION
+            CommitSha = $env:PACKAGE_SHA
+            Configuration = $env:PACKAGE_CONFIGURATION
+          }
+          if ($env:SKIP_TESTS -eq 'true') { $args.SkipTests = $true }
+          ./scripts/Build-DeployPackage.ps1 @args
+
+      - name: Upload test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: northwind-test-results
+          path: dist/test-results/
+          if-no-files-found: ignore
+
+      - name: Upload deploy package
+        uses: actions/upload-artifact@v4
+        with:
+          name: northwind-package
+          path: dist/northwind-orderops-*.zip
+          if-no-files-found: error

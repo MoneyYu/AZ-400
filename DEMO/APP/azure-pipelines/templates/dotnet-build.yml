@@ -1,0 +1,66 @@
+# M02/M03 template：restore、test、打包。呼叫端負責觸發與 environment。
+parameters:
+  - name: configuration
+    type: string
+    default: Release
+  - name: version
+    type: string
+  - name: skipTests
+    type: boolean
+    default: false
+
+steps:
+  - task: UseDotNet@2
+    displayName: Setup .NET 10
+    inputs:
+      packageType: sdk
+      version: 10.x
+
+  - task: Cache@2
+    displayName: Cache NuGet packages
+    inputs:
+      key: 'nuget | "$(Agent.OS)" | **/*.csproj'
+      restoreKeys: |
+        nuget | "$(Agent.OS)"
+      path: $(Pipeline.Workspace)/.nuget/packages
+
+  - script: echo "##vso[task.setvariable variable=NUGET_PACKAGES]$(Pipeline.Workspace)/.nuget/packages"
+    displayName: Use cached NuGet folder
+
+  - task: PowerShell@2
+    displayName: Build, test, and package
+    inputs:
+      pwsh: true
+      targetType: inline
+      script: |
+        $version = '${{ parameters.version }}'
+        if ([string]::IsNullOrWhiteSpace($version) -or $version -eq 'auto') {
+          $version = "1.0.$env:BUILD_BUILDID"
+        }
+        $arguments = @{
+          Version = $version
+          CommitSha = $env:BUILD_SOURCEVERSION
+          Configuration = '${{ parameters.configuration }}'
+          SkipTests = ('${{ parameters.skipTests }}' -eq 'True')
+        }
+        ./scripts/Build-DeployPackage.ps1 @arguments
+
+  - task: PublishTestResults@2
+    displayName: Publish test results
+    condition: and(always(), ne('${{ parameters.skipTests }}', true))
+    inputs:
+      testResultsFormat: VSTest
+      testResultsFiles: dist/test-results/**/*.trx
+      failTaskOnFailedTests: true
+
+  - task: PublishCodeCoverageResults@2
+    displayName: Publish Cobertura coverage
+    condition: succeededOrFailed()
+    inputs:
+      summaryFileLocation: dist/test-results/**/*cobertura.xml
+
+  - task: PublishPipelineArtifact@1
+    displayName: Publish zip artifact
+    inputs:
+      targetPath: dist
+      artifact: drop

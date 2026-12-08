@@ -1,0 +1,174 @@
+# M04：真實 App Service slot traffic routing。直方圖打 production hostname，不打 canary slot 網址。
+# canary environment 可在 UI 加核准；rollback 會清掉 routing rule。
+trigger: none
+pr: none
+
+pool:
+  vmImage: ubuntu-latest
+
+parameters:
+  - name: azureServiceConnection
+    displayName: Azure service connection
+    type: string
+    default: <azure-service-connection>
+  - name: resourceGroup
+    displayName: Resource group
+    type: string
+    default: <resource-group>
+  - name: webAppName
+    displayName: App Service name
+    type: string
+    default: <webapp-name>
+  - name: productionBaseUrl
+    displayName: Production hostname URL (not the canary slot URL)
+    type: string
+    default: <https://app.azurewebsites.net>
+  - name: action
+    displayName: route or rollback
+    type: string
+    default: route
+    values:
+      - route
+      - rollback
+
+stages:
+  - stage: Canary10
+    displayName: Route 10 percent
+    condition: eq('${{ parameters.action }}', 'route')
+    jobs:
+      - deployment: Canary10
+        displayName: 10 percent canary
+        environment: canary
+        strategy:
+          runOnce:
+            deploy:
+              steps:
+                - checkout: self
+                - task: AzureCLI@2
+                  displayName: Set 10 percent and print histogram
+                  inputs:
+                    azureSubscription: ${{ parameters.azureServiceConnection }}
+                    scriptType: pscore
+                    scriptLocation: inlineScript
+                    inlineScript: |
+                      ./scripts/Deploy-WebAppSlot.ps1 `
+                        -ResourceGroup '${{ parameters.resourceGroup }}' `
+                        -WebAppName '${{ parameters.webAppName }}' `
+                        -Slot canary `
+                        -VerifyOnly
+                      $productionInfo = Invoke-RestMethod '${{ parameters.productionBaseUrl }}/api/info?x-ms-routing-name=self'
+                      $canaryHost = az webapp show `
+                        --resource-group '${{ parameters.resourceGroup }}' `
+                        --name '${{ parameters.webAppName }}' `
+                        --slot canary `
+                        --query defaultHostName `
+                        --output tsv
+                      if ($LASTEXITCODE -ne 0) { throw "Could not discover the canary hostname." }
+                      $canaryInfo = Invoke-RestMethod "https://$($canaryHost.Trim())/api/info"
+                      az webapp traffic-routing set `
+                        --resource-group '${{ parameters.resourceGroup }}' `
+                        --name '${{ parameters.webAppName }}' `
+                        --distribution canary=10
+                      if ($LASTEXITCODE -ne 0) { throw "Could not set 10% canary routing." }
+                      ./scripts/Invoke-DemoTraffic.ps1 `
+                        -BaseUrl '${{ parameters.productionBaseUrl }}' `
+                        -Path /api/info `
+                        -MaxRequests 120 `
+                        -FailUnderPercent 95 `
+                        -ExpectedSlots @($productionInfo.slot, $canaryInfo.slot) `
+                        -ExpectedVersions @($productionInfo.version, $canaryInfo.version) `
+                        -ExpectedShas @($productionInfo.gitSha, $canaryInfo.gitSha) `
+                        -ExpectedRevisions @(
+                          "$($productionInfo.slot)|$($productionInfo.version)|$($productionInfo.gitSha)",
+                          "$($canaryInfo.slot)|$($canaryInfo.version)|$($canaryInfo.gitSha)"
+                        ) `
+                        -RequireSlot $canaryInfo.slot
+
+  - stage: Canary50
+    displayName: Route 50 percent
+    dependsOn: Canary10
+    condition: and(succeeded(), eq('${{ parameters.action }}', 'route'))
+    jobs:
+      - deployment: Canary50
+        displayName: 50 percent canary
+        environment: canary
+        strategy:
+          runOnce:
+            deploy:
+              steps:
+                - checkout: self
+                - task: AzureCLI@2
+                  displayName: Set 50 percent and print histogram
+                  inputs:
+                    azureSubscription: ${{ parameters.azureServiceConnection }}
+                    scriptType: pscore
+                    scriptLocation: inlineScript
+                    inlineScript: |
+                      $productionInfo = Invoke-RestMethod '${{ parameters.productionBaseUrl }}/api/info?x-ms-routing-name=self'
+                      $canaryHost = az webapp show `
+                        --resource-group '${{ parameters.resourceGroup }}' `
+                        --name '${{ parameters.webAppName }}' `
+                        --slot canary `
+                        --query defaultHostName `
+                        --output tsv
+                      if ($LASTEXITCODE -ne 0) { throw "Could not discover the canary hostname." }
+                      $canaryInfo = Invoke-RestMethod "https://$($canaryHost.Trim())/api/info"
+                      az webapp traffic-routing set `
+                        --resource-group '${{ parameters.resourceGroup }}' `
+                        --name '${{ parameters.webAppName }}' `
+                        --distribution canary=50
+                      if ($LASTEXITCODE -ne 0) { throw "Could not set 50% canary routing." }
+                      ./scripts/Invoke-DemoTraffic.ps1 `
+                        -BaseUrl '${{ parameters.productionBaseUrl }}' `
+                        -Path /api/info `
+                        -MaxRequests 80 `
+                        -FailUnderPercent 95 `
+                        -ExpectedSlots @($productionInfo.slot, $canaryInfo.slot) `
+                        -ExpectedVersions @($productionInfo.version, $canaryInfo.version) `
+                        -ExpectedShas @($productionInfo.gitSha, $canaryInfo.gitSha) `
+                        -ExpectedRevisions @(
+                          "$($productionInfo.slot)|$($productionInfo.version)|$($productionInfo.gitSha)",
+                          "$($canaryInfo.slot)|$($canaryInfo.version)|$($canaryInfo.gitSha)"
+                        ) `
+                        -RequireSlot $canaryInfo.slot `
+                        -MinRequiredSlotRequests 5
+
+  - stage: Rollback
+    displayName: Clear routing after failure
+    dependsOn:
+      - Canary10
+      - Canary50
+    condition: failed()
+    jobs:
+      - deployment: ClearRouting
+        displayName: Clear canary routing
+        environment: production
+        strategy:
+          runOnce:
+            deploy:
+              steps:
+                - checkout: self
+                - template: templates/clear-traffic-routing.yml
+                  parameters:
+                    azureServiceConnection: ${{ parameters.azureServiceConnection }}
+                    resourceGroup: ${{ parameters.resourceGroup }}
+                    webAppName: ${{ parameters.webAppName }}
+
+  - stage: RollbackManual
+    displayName: Clear routing
+    dependsOn: []
+    condition: eq('${{ parameters.action }}', 'rollback')
+    jobs:
+      - deployment: ClearRoutingManual
+        displayName: Clear canary routing
+        environment: production
+        strategy:
+          runOnce:
+            deploy:
+              steps:
+                - checkout: self
+                - template: templates/clear-traffic-routing.yml
+                  parameters:
+                    azureServiceConnection: ${{ parameters.azureServiceConnection }}
+                    resourceGroup: ${{ parameters.resourceGroup }}
+                    webAppName: ${{ parameters.webAppName }}

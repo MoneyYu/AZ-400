@@ -1,0 +1,29 @@
+@model OrderFormViewModel
+@{
+    var form = Model.Form;
+
+    void Field(string name, string label, string? value, string errorKey, string type = "text", bool required = true, string? autocomplete = null, int maxLength = 120, string? pattern = null, string? css = null)
+    {
+        var error = Model.ErrorFor(errorKey);
+        <label class="field @css @(error is null ? null : "field--error")">
+            <span>@label@(required ? "" : " (optional)")</span>
+            <input type="@type" name="@name" value="@value" maxlength="@maxLength" autocomplete="@autocomplete" pattern="@pattern" required="@required" aria-invalid="@(error is null ? null : "true")" />
+            @if (error is not null)
+            {
+                <em class="field__error">@error</em>
+            }
+        </label>
+    }
+}
+
+<div class="fields">
+    @{ Field("CustomerName", "Customer", form.CustomerName, "customerName", autocomplete: "organization", css: "field--wide"); }
+    @{ Field("ContactName", "Contact name", form.ContactName, "contact.name", autocomplete: "name"); }
+    @{ Field("ContactEmail", "Contact email", form.ContactEmail, "contact.email", type: "email", autocomplete: "email", maxLength: 254); }
+    @{ Field("ContactPhone", "Contact phone", form.ContactPhone, "contact.phone", type: "tel", required: false, autocomplete: "tel", maxLength: 40); }
+    @{ Field("AddressLine1", "Ship to: address", form.AddressLine1, "shippingAddress.line1", autocomplete: "address-line1", css: "field--wide"); }
+    @{ Field("City", "City", form.City, "shippingAddress.city", autocomplete: "address-level2", maxLength: 80); }
+    @{ Field("State", "State", form.State, "shippingAddress.state", required: false, autocomplete: "address-level1", maxLength: 40); }
+    @{ Field("PostalCode", "Postal code", form.PostalCode, "shippingAddress.postalCode", autocomplete: "postal-code", maxLength: 20); }
+    @{ Field("Country", "Country (2 letters)", form.Country, "shippingAddress.country", autocomplete: "country", maxLength: 2, pattern: "[A-Za-z]{2}"); }
+</div>

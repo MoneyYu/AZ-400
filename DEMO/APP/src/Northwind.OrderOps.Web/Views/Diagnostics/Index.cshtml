@@ -1,0 +1,78 @@
+@model DiagnosticsViewModel
+@{
+    ViewData["Title"] = "Diagnostics";
+}
+
+<header class="page-head">
+    <div>
+        <p class="eyebrow">Diagnostics</p>
+        <h1>Simulate slow and failing requests</h1>
+        <p class="lead">Create latency and errors on demand to practice the monitoring and rollback steps. Health endpoints are never affected.</p>
+    </div>
+</header>
+
+@if (!Model.Enabled)
+{
+    <div class="alert alert--warn" role="status" data-diagnostics-disabled>
+        <svg class="icon" aria-hidden="true"><use href="#i-alert" /></svg>
+        <div>
+            <strong>Simulation is switched off.</strong>
+            <span>Set <span class="mono">Diagnostics:Enabled</span> (or <span class="mono">Diagnostics__EnableSimulation</span>) to <span class="mono">true</span> on this slot to use it. It is off by default in Production.</span>
+        </div>
+    </div>
+}
+else
+{
+    <section class="card" data-diagnostics-form data-endpoint="/api/diagnostics/simulate" data-max-delay="@Model.MaxDelayMs">
+        <header class="card__head"><h2>Simulate</h2><span class="chip chip--ok">enabled</span></header>
+        <form class="fields" data-simulate-form>
+            <label class="field">
+                <span>Fault</span>
+                <select name="fault">
+                    @foreach (var fault in Model.Faults)
+                    {
+                        <option value="@fault">@fault</option>
+                    }
+                </select>
+            </label>
+            <label class="field">
+                <span>Delay (ms, 0 to @Model.MaxDelayMs)</span>
+                <input type="number" name="delayMs" value="400" min="0" max="@Model.MaxDelayMs" inputmode="numeric" />
+            </label>
+            <label class="field">
+                <span>Status code for <em>error</em></span>
+                <select name="statusCode">
+                    @foreach (var code in Model.StatusCodes)
+                    {
+                        <option value="@code" selected="@(code == 500)">@code</option>
+                    }
+                </select>
+            </label>
+            <label class="field">
+                <span>Random failure rate (0 to 1)</span>
+                <input type="number" name="failureRate" value="" min="0" max="1" step="0.1" placeholder="optional" inputmode="decimal" />
+            </label>
+            <p class="actions field--wide">
+                <button class="btn btn--primary" type="submit" data-run>Send request</button>
+                <button class="btn" type="button" data-burst>Send 10 requests</button>
+            </p>
+        </form>
+        <div class="result" role="status" aria-live="polite" data-result hidden>
+            <p><strong data-result-status></strong> <span class="muted" data-result-time></span></p>
+            <pre class="code" data-result-body></pre>
+        </div>
+    </section>
+
+    <section class="card">
+        <h2>Where to look</h2>
+        <ul class="plain-list">
+            <li>Application Insights, <em>Failures</em> and <em>Performance</em>: the simulated calls appear as <span class="mono">POST /api/diagnostics/simulate</span>.</li>
+            <li>Custom metric <span class="mono">orderops.faults.simulated</span> counts every injected fault, split by kind and status code.</li>
+            <li><span class="mono">/health/live</span> and <span class="mono">/health/ready</span> keep answering normally, so slot warm-up and swaps are not disturbed.</li>
+        </ul>
+    </section>
+}
+
+@section Scripts {
+    <script src="~/js/diagnostics.js" asp-append-version="true" defer></script>
+}

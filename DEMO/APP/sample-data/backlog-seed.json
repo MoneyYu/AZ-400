@@ -1,0 +1,242 @@
+[
+  {
+    "type": "Epic",
+    "id": "EP-01",
+    "title": "Industrial order fulfillment",
+    "description": "Give inside-sales and warehouse staff one place to identify parts, check availability, and look up a customer's orders.",
+    "parentId": null,
+    "labels": ["fulfillment"],
+    "storyPoints": null,
+    "priority": "High",
+    "acceptanceCriteria": [
+      "A sales rep can locate a part by SKU and distinguish available, low-stock, and out-of-stock items.",
+      "A warehouse lead can retrieve order detail and its invoice when one is available."
+    ],
+    "linkedDemoPath": "DEMO\\APP\\sample-data\\README.md"
+  },
+  {
+    "type": "Feature",
+    "id": "FE-01.01",
+    "title": "Catalog and stock visibility",
+    "description": "Make it easy to identify the right industrial part and flag stock that needs replenishment.",
+    "parentId": "EP-01",
+    "labels": ["catalog", "inventory"],
+    "storyPoints": null,
+    "priority": "High",
+    "acceptanceCriteria": [
+      "The catalog lists 12 parts with SKU, category, unit price, and stock status.",
+      "Parts with and without inspection images remain distinguishable and readable."
+    ],
+    "linkedDemoPath": "DEMO\\APP\\sample-data\\seed-catalog.json"
+  },
+  {
+    "type": "Story",
+    "id": "ST-01.01.01",
+    "title": "Find a replacement part",
+    "description": "As an inside-sales rep, I want to search by SKU or name and narrow by category so that I can quote a compatible replacement.",
+    "parentId": "FE-01.01",
+    "labels": ["catalog", "search"],
+    "storyPoints": 3,
+    "priority": "High",
+    "acceptanceCriteria": [
+      "Searching for srv-820 returns the 750 W AC Servo Motor, regardless of case.",
+      "Filtering by Pumps shows PMP-330 and PMP-540; a search with no matches shows an empty state."
+    ],
+    "linkedDemoPath": "DEMO\\APP\\sample-data\\seed-catalog.json"
+  },
+  {
+    "type": "Story",
+    "id": "ST-01.01.02",
+    "title": "Identify parts that need replenishment",
+    "description": "As a warehouse lead, I want to compare current stock to its reorder point so that I can prioritize replenishment.",
+    "parentId": "FE-01.01",
+    "labels": ["inventory"],
+    "storyPoints": 2,
+    "priority": "High",
+    "acceptanceCriteria": [
+      "VLV-615 shows low stock (8 on hand, reorder at 12), while CTL-560 shows out of stock and a 20-day lead time.",
+      "Zero stock takes precedence over low stock; positive stock at or below the reorder point is low."
+    ],
+    "linkedDemoPath": "DEMO\\APP\\sample-data\\seed-catalog.json"
+  },
+  {
+    "type": "Story",
+    "id": "ST-01.01.03",
+    "title": "Show a fallback for parts without an inspection image",
+    "description": "As a catalog viewer, I want a neutral placeholder for parts without an inspection image so that I never see a broken-image icon.",
+    "parentId": "FE-01.01",
+    "labels": ["catalog", "good first issue"],
+    "storyPoints": 1,
+    "priority": "Low",
+    "acceptanceCriteria": [
+      "A catalog-placeholder.svg reference uses the app's generic image, not a request to the attachments directory.",
+      "SNS-110 still shows its inspection image with alternative text that identifies the part."
+    ],
+    "linkedDemoPath": "DEMO\\APP\\sample-data\\attachments\\inspect-sensor-110.png"
+  },
+  {
+    "type": "Feature",
+    "id": "FE-01.02",
+    "title": "Order history and invoice review",
+    "description": "Keep customer inquiries and payment questions tied to an order's recorded prices, status, and invoice.",
+    "parentId": "EP-01",
+    "labels": ["orders", "invoices"],
+    "storyPoints": null,
+    "priority": "High",
+    "acceptanceCriteria": [
+      "An order view includes the ship-to address, status, and line and order totals.",
+      "The view offers an invoice link only for orders with an attachment."
+    ],
+    "linkedDemoPath": "DEMO\\APP\\sample-data\\seed-orders.json"
+  },
+  {
+    "type": "Story",
+    "id": "ST-01.02.01",
+    "title": "Review a customer order",
+    "description": "As a customer service rep, I want to see the fulfillment status and booked line prices without consulting the current catalog.",
+    "parentId": "FE-01.02",
+    "labels": ["orders"],
+    "storyPoints": 3,
+    "priority": "High",
+    "acceptanceCriteria": [
+      "ORD-NW-2026-0102 shows Delivered, four line items, and a USD 3,023.86 total.",
+      "ORD-NW-2025-0103 shows Cancelled while retaining its original non-invoiced order amounts."
+    ],
+    "linkedDemoPath": "DEMO\\APP\\sample-data\\seed-orders.json"
+  },
+  {
+    "type": "Story",
+    "id": "ST-01.02.02",
+    "title": "Retrieve a consolidated invoice",
+    "description": "As an accounts receivable clerk, I want to open the invoice from either order in a consolidated shipment.",
+    "parentId": "FE-01.02",
+    "labels": ["orders", "invoices"],
+    "storyPoints": 3,
+    "priority": "Medium",
+    "acceptanceCriteria": [
+      "Both Wren Peak orders open INV-NW-2026-0101.pdf, which lists both order IDs and their combined total.",
+      "ORD-NW-2026-0106 has a null attachment and does not offer a download."
+    ],
+    "linkedDemoPath": "DEMO\\APP\\sample-data\\attachments\\INV-NW-2026-0101.pdf"
+  },
+  {
+    "type": "Story",
+    "id": "ST-01.02.03",
+    "title": "Centralize decimal order-total calculation",
+    "description": "Remove duplicated calculation rules between the seed importer and order display so tax rounding does not drift.",
+    "parentId": "FE-01.02",
+    "labels": ["technical-debt", "orders"],
+    "storyPoints": 5,
+    "priority": "Medium",
+    "acceptanceCriteria": [
+      "The shared calculation applies the discount before tax and uses decimal arithmetic.",
+      "ORD-NW-2026-0108 rounds 89.925 of tax to 89.93 and totals 1,179.93 USD."
+    ],
+    "linkedDemoPath": "DEMO\\APP\\sample-data\\seed-orders.json"
+  },
+  {
+    "type": "Epic",
+    "id": "EP-02",
+    "title": "Repeatable classroom delivery",
+    "description": "Catch fixture regressions before publishing the demo and make release verification repeatable for instructors.",
+    "parentId": null,
+    "labels": ["delivery"],
+    "storyPoints": null,
+    "priority": "High",
+    "acceptanceCriteria": [
+      "Fixture validation runs before packaging and fails on invalid input.",
+      "A release smoke test confirms the catalog, order list, and invoice download are ready to teach."
+    ],
+    "linkedDemoPath": "DEMO\\APP\\sample-data\\README.md"
+  },
+  {
+    "type": "Feature",
+    "id": "FE-02.01",
+    "title": "Fixture quality gates",
+    "description": "Check data and binary references in CI so a checkout can be used without manually repairing the fixtures.",
+    "parentId": "EP-02",
+    "labels": ["ci", "quality"],
+    "storyPoints": null,
+    "priority": "High",
+    "acceptanceCriteria": [
+      "The pull request pipeline checks SKU joins, parent links, and monetary totals.",
+      "The pipeline detects missing or incompatible attachments before building a release artifact."
+    ],
+    "linkedDemoPath": "DEMO\\APP\\sample-data\\README.md"
+  },
+  {
+    "type": "Story",
+    "id": "ST-02.01.01",
+    "title": "Validate fixture data before packaging",
+    "description": "As a build maintainer, I want a CI gate to flag malformed or inconsistent seed data before a release is assembled.",
+    "parentId": "FE-02.01",
+    "labels": ["ci", "seed-data"],
+    "storyPoints": 5,
+    "priority": "High",
+    "acceptanceCriteria": [
+      "The three seed files parse and the gate accepts 12 catalog items, 15 orders, and a backlog of 2 epics, 4 features, and 10 stories.",
+      "An unknown order line SKU or backlog parent fails the job and identifies the affected record."
+    ],
+    "linkedDemoPath": "DEMO\\APP\\sample-data\\backlog-seed.json"
+  },
+  {
+    "type": "Story",
+    "id": "ST-02.01.02",
+    "title": "Check attachment bytes in the build",
+    "description": "As a build maintainer, I want the packaging check to detect missing files or text pointers in place of attachments.",
+    "parentId": "FE-02.01",
+    "labels": ["ci", "attachments"],
+    "storyPoints": 2,
+    "priority": "Medium",
+    "acceptanceCriteria": [
+      "Three referenced PDFs begin with %PDF- and three referenced PNGs begin with the PNG signature.",
+      "A missing file or a text pointer in place of a PDF or PNG fails the check with that filename."
+    ],
+    "linkedDemoPath": "DEMO\\APP\\sample-data\\attachments"
+  },
+  {
+    "type": "Feature",
+    "id": "FE-02.02",
+    "title": "Staging smoke test and instructor handoff",
+    "description": "Prove the staged app is ready before an instructor uses it for a live walkthrough.",
+    "parentId": "EP-02",
+    "labels": ["release", "classroom"],
+    "storyPoints": null,
+    "priority": "Medium",
+    "acceptanceCriteria": [
+      "Staging smoke results confirm the expected fixture counts and at least one working invoice download.",
+      "The handoff identifies the fixture and explains how to restore the original demo data."
+    ],
+    "linkedDemoPath": "DEMO\\APP\\sample-data\\README.md"
+  },
+  {
+    "type": "Story",
+    "id": "ST-02.02.01",
+    "title": "Smoke-test the staged order workflow",
+    "description": "As a release operator, I want an automated check of catalog, orders, and download behavior before approving a demonstration release.",
+    "parentId": "FE-02.02",
+    "labels": ["release", "smoke-test"],
+    "storyPoints": 3,
+    "priority": "Medium",
+    "acceptanceCriteria": [
+      "A clean staging import yields 12 catalog parts and 15 orders.",
+      "The check opens ORD-NW-2026-0104 and verifies that its invoice download returns a PDF."
+    ],
+    "linkedDemoPath": "DEMO\\APP\\sample-data\\attachments\\INV-NW-2026-0103.pdf"
+  },
+  {
+    "type": "Story",
+    "id": "ST-02.02.02",
+    "title": "Document the fixture reset and disclaimer",
+    "description": "As an instructor, I want the next class to start from the same fictional orders after a previous practice session.",
+    "parentId": "FE-02.02",
+    "labels": ["classroom", "documentation"],
+    "storyPoints": 2,
+    "priority": "Low",
+    "acceptanceCriteria": [
+      "The handoff names the versioned sample-data files and instructs trainers to import them into a fresh demo store.",
+      "English and Traditional Chinese guidance marks the records, invoices, and inspection illustrations as fictional."
+    ],
+    "linkedDemoPath": "DEMO\\APP\\sample-data\\README.zh-TW.md"
+  }
+]
