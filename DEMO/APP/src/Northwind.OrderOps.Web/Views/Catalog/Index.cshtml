@@ -1,0 +1,76 @@
+@model CatalogIndexViewModel
+@{
+    ViewData["Title"] = "Catalog";
+}
+
+<header class="page-head">
+    <div>
+        <p class="eyebrow">Catalog</p>
+        <h1>Industrial parts</h1>
+        <p class="lead">Valves, sensors, pumps, bearings and motion control: @Display.Plural(Model.Items.Count, "part") match@(Model.Items.Count == 1 ? "es" : "") your filters.</p>
+    </div>
+    @if (Model.Express)
+    {
+        <p class="note note--express"><svg class="icon" aria-hidden="true"><use href="#i-bolt" /></svg>Express checkout is on: add parts straight from the catalog.</p>
+    }
+</header>
+
+<form method="get" action="/catalog" class="filters" role="search">
+    <label class="field field--grow">
+        <span>Search</span>
+        <input type="search" name="q" value="@Model.Query" placeholder="Name, SKU or description" autocomplete="off" />
+    </label>
+    <label class="field">
+        <span>Category</span>
+        <select name="category">
+            <option value="">All categories</option>
+            @foreach (var category in Model.Categories)
+            {
+                <option value="@category" selected="@string.Equals(category, Model.Category, StringComparison.OrdinalIgnoreCase)">@category</option>
+            }
+        </select>
+    </label>
+    <label class="check"><input type="checkbox" name="inStock" value="true" checked="@Model.InStockOnly" /><span>In stock only</span></label>
+    <button class="btn btn--primary" type="submit"><svg class="icon" aria-hidden="true"><use href="#i-search" /></svg>Apply</button>
+    <a class="btn btn--ghost" href="/catalog">Reset</a>
+</form>
+
+@if (Model.Items.Count == 0)
+{
+    <div class="empty">
+        <p><strong>No parts match.</strong></p>
+        <p class="muted">Clear the filters or try a SKU such as <span class="mono">VLV-400</span>.</p>
+    </div>
+}
+else
+{
+    <ul class="product-grid" data-product-grid>
+        @foreach (var item in Model.Items)
+        {
+            <li class="product" data-sku="@item.Sku">
+                <a class="product__image" href="/catalog/@Uri.EscapeDataString(item.Sku)" tabindex="-1" aria-hidden="true">
+                    <img src="@Display.ImageUrl(item)" data-fallback="/img/catalog-placeholder.svg" alt="" loading="lazy" width="320" height="200" />
+                </a>
+                <div class="product__body">
+                    <p class="product__cat">@item.Category <span class="mono">@item.Sku</span></p>
+                    <h2><a href="/catalog/@Uri.EscapeDataString(item.Sku)">@item.Name</a></h2>
+                    <p class="product__desc">@item.Description</p>
+                    <p class="product__meta">
+                        <strong class="price">@Display.Money(item.UnitPrice)</strong>
+                        <span class="chip chip--@Display.StockClass(item)">@Display.StockText(item)</span>
+                    </p>
+                    <p class="muted small">Lead time @Display.Plural(item.LeadTimeDays, "day")</p>
+                </div>
+                @if (Model.Express)
+                {
+                    <form method="get" action="/orders/new" class="quick-add" data-quick-add>
+                        <input type="hidden" name="sku" value="@item.Sku" />
+                        <label class="visually-hidden" for="qty-@item.Sku">Quantity of @item.Sku</label>
+                        <input id="qty-@item.Sku" type="number" name="qty" value="1" min="1" max="10000" inputmode="numeric" />
+                        <button class="btn btn--accent btn--small" type="submit"><svg class="icon" aria-hidden="true"><use href="#i-bolt" /></svg>Quick add</button>
+                    </form>
+                }
+            </li>
+        }
+    </ul>
+}

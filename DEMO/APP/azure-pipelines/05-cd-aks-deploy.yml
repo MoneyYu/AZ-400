@@ -1,0 +1,66 @@
+# M02/M04 選用附錄。只手動執行。deployment 與 container 名稱要和 infra/k8s 一致。
+trigger: none
+pr: none
+
+pool:
+  vmImage: ubuntu-latest
+
+parameters:
+  - name: azureServiceConnection
+    displayName: Azure service connection
+    type: string
+    default: <azure-service-connection>
+  - name: resourceGroup
+    displayName: Resource group
+    type: string
+    default: <resource-group>
+  - name: aksName
+    displayName: AKS cluster name
+    type: string
+    default: <aks-name>
+  - name: image
+    displayName: Full image reference
+    type: string
+    default: <registry>/<repository>:<sha>
+  - name: deploymentName
+    displayName: Kubernetes deployment name
+    type: string
+    default: northwind-orderops
+  - name: containerName
+    displayName: Container name
+    type: string
+    default: web
+
+stages:
+  - stage: Deploy
+    displayName: Deploy to AKS
+    jobs:
+      - deployment: DeployAks
+        displayName: Apply and roll image
+        environment: aks
+        strategy:
+          runOnce:
+            deploy:
+              steps:
+                - checkout: self
+                - task: AzureCLI@2
+                  displayName: Apply manifests and set image
+                  inputs:
+                    azureSubscription: ${{ parameters.azureServiceConnection }}
+                    scriptType: pscore
+                    scriptLocation: inlineScript
+                    inlineScript: |
+                      if ('${{ parameters.aksName }}' -like '<*' -or '${{ parameters.image }}' -like '<*') {
+                        throw "Replace aksName and image in the Run dialog."
+                      }
+                      az aks get-credentials --resource-group '${{ parameters.resourceGroup }}' --name '${{ parameters.aksName }}' --overwrite-existing
+                      if ($LASTEXITCODE -ne 0) { throw "az aks get-credentials failed." }
+                      kubectl apply -k infra/k8s
+                      if ($LASTEXITCODE -ne 0) { throw "kubectl apply failed." }
+                      kubectl set image deployment/${{ parameters.deploymentName }} ${{ parameters.containerName }}=${{ parameters.image }}
+                      if ($LASTEXITCODE -ne 0) {
+                        kubectl get deploy -o wide
+                        throw "kubectl set image failed. Match the names in infra/k8s."
+                      }
+                      kubectl rollout status deployment/${{ parameters.deploymentName }} --timeout=180s
+                      if ($LASTEXITCODE -ne 0) { throw "Rollout did not become ready." }

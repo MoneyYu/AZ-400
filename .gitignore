@@ -340,5 +340,19 @@ ASALocalRun/
 healthchecksdb
 
 .terraform/
-terraform.tfstate
+*.tfstate*
+*.tfvars
+*.tfvars.json
+*.auto.tfvars
+*.tfplan
+tfplan*
 .terraform.lock.hcl
+
+# Northwind OrderOps local output and demo-only configuration
+/DEMO/APP/dist/
+App_Data/
+.env
+.env.*
+secrets.json
+appsettings.*.local.json
+nuget-local.config

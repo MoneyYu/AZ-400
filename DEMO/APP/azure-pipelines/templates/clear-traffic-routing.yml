@@ -1,0 +1,22 @@
+# 清掉 canary slot 的 traffic routing，production hostname 回到 100% production slot。
+parameters:
+  - name: azureServiceConnection
+    type: string
+  - name: resourceGroup
+    type: string
+  - name: webAppName
+    type: string
+
+steps:
+  - task: AzureCLI@2
+    displayName: Clear traffic routing
+    inputs:
+      azureSubscription: ${{ parameters.azureServiceConnection }}
+      scriptType: pscore
+      scriptLocation: inlineScript
+      inlineScript: |
+        az webapp traffic-routing clear `
+          --resource-group '${{ parameters.resourceGroup }}' `
+          --name '${{ parameters.webAppName }}'
+        if ($LASTEXITCODE -ne 0) { throw "Could not clear traffic routing." }
+        Write-Host "Production hostname is back to 100% production-slot traffic."

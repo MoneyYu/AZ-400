@@ -1,0 +1,113 @@
+@model OrderFormViewModel
+@{
+    var form = Model.Form;
+    var needsDetails = Model.HasErrors
+        || string.IsNullOrWhiteSpace(form.AddressLine1)
+        || string.IsNullOrWhiteSpace(form.ContactEmail);
+    var destination = string.Join(", ", new[] { form.AddressLine1, form.City, form.State, form.PostalCode }.Where(part => !string.IsNullOrWhiteSpace(part)));
+}
+
+<header class="page-head">
+    <div>
+        <p class="eyebrow eyebrow--express"><svg class="icon" aria-hidden="true"><use href="#i-bolt" /></svg>Express checkout</p>
+        <h1>One page, one click</h1>
+        <p class="lead">
+            @if (Model.PrefilledFrom is { } source)
+            {
+                <span>Quantities copied from <a class="mono" href="/orders/@Uri.EscapeDataString(source)">@source</a>. Change what you need and place the order.</span>
+            }
+            else
+            {
+                <span>Your delivery details come from your latest order. Type quantities; the total updates as you go.</span>
+            }
+        </p>
+    </div>
+</header>
+
+<partial name="_FormErrors" model="Model" />
+
+<form method="post" asp-controller="Orders" asp-action="Place" class="express" data-order-form="express" data-quote-url="/api/orders/quote">
+    <div class="express__main">
+        <section class="card" data-express-ship>
+            <header class="card__head"><h2>Ship to</h2></header>
+            <p class="ship-summary"><strong>@form.CustomerName</strong>@if (destination.Length > 0) { <span> · @destination</span> }@if (!string.IsNullOrWhiteSpace(form.ContactName)) { <br /><span class="muted">Contact: @form.ContactName@(string.IsNullOrWhiteSpace(form.ContactEmail) ? "" : $" · {form.ContactEmail}")</span> }</p>
+            <details open="@needsDetails">
+                <summary>Edit customer and delivery details</summary>
+                <partial name="_CustomerFields" model="Model" />
+            </details>
+        </section>
+
+        <section class="card card--flush" data-express-grid>
+            <header class="card__head card__head--padded"><h2>Parts</h2><span class="muted small">Leave a quantity empty to skip a part.</span></header>
+            <div class="table-wrap">
+                <table class="table table--grid">
+                    <thead>
+                        <tr>
+                            <th scope="col">Part</th>
+                            <th scope="col">Availability</th>
+                            <th scope="col" class="num">Unit price</th>
+                            <th scope="col" class="num">Quantity</th>
+                            <th scope="col" class="num">Line</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        @for (var index = 0; index < Model.Catalog.Count; index++)
+                        {
+                            var item = Model.Catalog[index];
+                            var quantity = Model.Form.QuantityOf(item.Sku);
+                            <tr data-grid-row data-sku="@item.Sku" data-unit-price="@item.UnitPrice.ToString("0.00", System.Globalization.CultureInfo.InvariantCulture)">
+                                <td>
+                                    <a href="/catalog/@Uri.EscapeDataString(item.Sku)">@item.Name</a><br />
+                                    <span class="muted mono small">@item.Sku</span>
+                                </td>
+                                <td><span class="chip chip--@Display.StockClass(item)">@Display.StockText(item)</span><br /><span class="muted small">@Display.Plural(item.LeadTimeDays, "day") lead time</span></td>
+                                <td class="num">@Display.Money(item.UnitPrice)</td>
+                                <td class="num">
+                                    <input type="hidden" name="Lines[@index].Sku" value="@item.Sku" />
+                                    <label class="visually-hidden" for="grid-qty-@index">Quantity of @item.Sku</label>
+                                    <input id="grid-qty-@index" class="qty" type="number" name="Lines[@index].Quantity" value="@(quantity > 0 ? quantity.ToString() : null)" min="0" max="10000" inputmode="numeric" placeholder="0" data-qty />
+                                </td>
+                                <td class="num" data-line-total>&ndash;</td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
+        </section>
+
+        <section class="card">
+            <header class="card__head"><h2>Attachment and notes</h2></header>
+            <div class="fields">
+                <label class="field">
+                    <span>Attachment (optional)</span>
+                    <select name="AttachmentFile">
+                        <option value="">No attachment</option>
+                        @foreach (var attachment in Model.Attachments)
+                        {
+                            <option value="@attachment.Name" selected="@string.Equals(attachment.Name, form.AttachmentFile, StringComparison.OrdinalIgnoreCase)">@Display.AttachmentLabel(attachment)</option>
+                        }
+                    </select>
+                    <small class="muted">Need a new file? <a href="/attachments">Upload it first</a>.</small>
+                </label>
+                <label class="field field--wide">
+                    <span>Notes (optional)</span>
+                    <textarea name="Notes" rows="2" maxlength="500">@form.Notes</textarea>
+                </label>
+            </div>
+        </section>
+    </div>
+
+    <aside class="express__summary card" aria-label="Order summary" data-express-summary>
+        <h2>Order summary</h2>
+        <p class="muted small" data-quote-lines>No parts yet.</p>
+        <dl class="totals totals--compact">
+            <dt>Subtotal</dt><dd data-total="subtotal">$0.00</dd>
+            <dt data-row="discount" hidden>Bulk discount</dt><dd data-total="discount" data-row="discount" hidden>-$0.00</dd>
+            <dt data-tax-label>Sales tax</dt><dd data-total="tax">$0.00</dd>
+            <dt class="totals__grand">Total</dt><dd class="totals__grand" data-total="total">$0.00</dd>
+        </dl>
+        <p class="muted small" role="status" aria-live="polite" data-quote-status></p>
+        <button class="btn btn--accent btn--block" type="submit" data-place><svg class="icon" aria-hidden="true"><use href="#i-bolt" /></svg>Place order</button>
+        <a class="btn btn--ghost btn--block" href="/orders">Cancel</a>
+    </aside>
+</form>

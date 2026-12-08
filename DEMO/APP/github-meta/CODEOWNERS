@@ -1,0 +1,7 @@
+# Replace @OWNER/az400-trainers before enabling "Require review from Code Owners".
+# This file is a classroom placeholder. Do not add real user ids or customer teams.
+
+* @OWNER/az400-trainers
+/.github/ @OWNER/az400-trainers
+/azure-pipelines/ @OWNER/az400-trainers
+/infra/ @OWNER/az400-trainers

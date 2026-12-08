@@ -1,0 +1,137 @@
+# M07：打包 Northwind.Pricing、推到 Azure Artifacts，release 版再晉升到 Release view。
+# 然後用乾淨的 NUGET_PACKAGES 目錄還原 Web App。@Prerelease 與 @Release view 需先存在。
+# 不要把組織 URL 或 feed 名稱提交成真實值；在 Run pipeline 填入。
+trigger: none
+pr: none
+
+pool:
+  vmImage: ubuntu-latest
+
+parameters:
+  - name: version
+    displayName: SemVer
+    type: string
+    default: 1.1.0-beta.1
+  - name: feedName
+    displayName: Azure Artifacts feed name
+    type: string
+    default: <artifacts-feed>
+  - name: organizationUrl
+    displayName: Organization URL
+    type: string
+    default: <https://dev.azure.com/org>
+  - name: project
+    displayName: Team project
+    type: string
+    default: <project>
+  - name: promoteToRelease
+    displayName: Promote this version to the Release view
+    type: boolean
+    default: false
+
+stages:
+  - stage: Publish
+    displayName: Pack push verify
+    jobs:
+      - job: Publish
+        steps:
+          - task: UseDotNet@2
+            displayName: Setup .NET 10
+            inputs:
+              packageType: sdk
+              version: 10.x
+
+          - template: templates/dotnet-build.yml
+            parameters:
+              version: 1.0.0
+              skipTests: false
+
+          - task: PowerShell@2
+            displayName: Pack Northwind.Pricing
+            inputs:
+              pwsh: true
+              targetType: inline
+              script: |
+                $version = '${{ parameters.version }}'
+                if ($version -notmatch '^\d+\.\d+\.\d+([\-+][0-9A-Za-z\.-]+)?$') {
+                  throw "Version '$version' is not SemVer."
+                }
+                dotnet pack src/Northwind.Pricing/Northwind.Pricing.csproj `
+                  -c Release -o dist/nupkg `
+                  -p:Version=$version `
+                  -p:PackageId=Northwind.Pricing
+                if ($LASTEXITCODE -ne 0) { throw "dotnet pack failed." }
+                if ($version -match '-') { Write-Host "Channel: prerelease" } else { Write-Host "Channel: release" }
+
+          - task: NuGetAuthenticate@1
+            displayName: Authenticate to Azure Artifacts
+
+          - task: PowerShell@2
+            displayName: Push package with dotnet CLI
+            env:
+              SYSTEM_ACCESSTOKEN: $(System.AccessToken)
+            inputs:
+              pwsh: true
+              targetType: inline
+              script: |
+                $orgUri = [Uri]'${{ parameters.organizationUrl }}'.TrimEnd('/')
+                $orgName = $orgUri.Segments[-1].Trim('/')
+                $feed = "https://pkgs.dev.azure.com/$orgName/${{ parameters.project }}/_packaging/${{ parameters.feedName }}/nuget/v3/index.json"
+                dotnet nuget push 'dist/nupkg/*.nupkg' `
+                  --source $feed `
+                  --api-key $env:SYSTEM_ACCESSTOKEN `
+                  --skip-duplicate
+                if ($LASTEXITCODE -ne 0) { throw "dotnet nuget push failed." }
+
+          - task: PowerShell@2
+            displayName: Promote to Release view
+            condition: and(succeeded(), eq(${{ parameters.promoteToRelease }}, true))
+            env:
+              SYSTEM_ACCESSTOKEN: $(System.AccessToken)
+            inputs:
+              pwsh: true
+              targetType: inline
+              script: |
+                $orgUri = [Uri]'${{ parameters.organizationUrl }}'.TrimEnd('/')
+                $orgName = $orgUri.Segments[-1].Trim('/')
+                $uri = "https://pkgs.dev.azure.com/$orgName/${{ parameters.project }}/_apis/packaging/feeds/${{ parameters.feedName }}/nuget/packagesbatch?api-version=7.1-preview.1"
+                $body = @{
+                  data = @{ viewId = 'Release' }
+                  operation = 0
+                  packages = @(@{ id = 'Northwind.Pricing'; version = '${{ parameters.version }}' })
+                } | ConvertTo-Json -Depth 5
+                Invoke-RestMethod -Method Post -Uri $uri -Headers @{
+                  Authorization = "Bearer $env:SYSTEM_ACCESSTOKEN"
+                  'Content-Type' = 'application/json'
+                } -Body $body
+                Write-Host "Promoted Northwind.Pricing ${{ parameters.version }} to the Release view."
+
+          - task: PowerShell@2
+            displayName: Clean feed restore verify
+            inputs:
+              pwsh: true
+              targetType: inline
+              script: |
+                $orgUri = [Uri]'${{ parameters.organizationUrl }}'.TrimEnd('/')
+                $orgName = $orgUri.Segments[-1].Trim('/')
+                $sourceFeed = if ('${{ parameters.promoteToRelease }}' -eq 'true') {
+                  '${{ parameters.feedName }}@Release'
+                }
+                else {
+                  '${{ parameters.feedName }}'
+                }
+                $feed = "https://pkgs.dev.azure.com/$orgName/${{ parameters.project }}/_packaging/$sourceFeed/nuget/v3/index.json"
+                $env:NUGET_PACKAGES = Join-Path "$(Build.SourcesDirectory)" 'dist/nuget-verify'
+                dotnet restore src/Northwind.OrderOps.Web/Northwind.OrderOps.Web.csproj `
+                  --force `
+                  --source $feed `
+                  --source https://api.nuget.org/v3/index.json `
+                  -p:UseNuGetPricingPackage=true `
+                  -p:PricingPackageVersion='${{ parameters.version }}'
+                if ($LASTEXITCODE -ne 0) { throw "Clean restore from Azure Artifacts failed." }
+                dotnet build src/Northwind.OrderOps.Web/Northwind.OrderOps.Web.csproj `
+                  -c Release --no-restore `
+                  -p:UseNuGetPricingPackage=true `
+                  -p:PricingPackageVersion='${{ parameters.version }}'
+                if ($LASTEXITCODE -ne 0) { throw "Build from the package feed failed." }
+                Write-Host "Restored Northwind.Pricing ${{ parameters.version }} from a clean package folder."

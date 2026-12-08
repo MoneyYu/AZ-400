@@ -1,0 +1,16 @@
+@model OrderFormViewModel
+@if (Model.HasErrors)
+{
+    <div class="alert alert--error" role="alert" data-form-errors>
+        <svg class="icon" aria-hidden="true"><use href="#i-alert" /></svg>
+        <div>
+            <strong>The order was not placed.</strong>
+            <ul>
+                @foreach (var message in Model.AllErrors.Distinct())
+                {
+                    <li>@message</li>
+                }
+            </ul>
+        </div>
+    </div>
+}

@@ -1,0 +1,78 @@
+@model KeyVaultViewModel
+@{
+    ViewData["Title"] = "Key Vault";
+    var status = Model.Status;
+    var modeText = status.Mode switch
+    {
+        "live" => "Live lookup",
+        "reference" => "Reference only",
+        _ => "Local placeholder",
+    };
+}
+
+<header class="page-head">
+    <div>
+        <p class="eyebrow">Secrets and configuration</p>
+        <h1>Key Vault and App Configuration</h1>
+        <p class="lead">The page shows <strong>metadata and short fingerprints</strong> of the demo secret. The secret value never leaves the server.</p>
+    </div>
+</header>
+
+@if (status.Error is not null)
+{
+    <div class="alert alert--warn" role="status" data-keyvault-error>
+        <svg class="icon" aria-hidden="true"><use href="#i-alert" /></svg>
+        <div><strong>The vault could not be read.</strong> <span>@status.Error</span></div>
+    </div>
+}
+
+<div class="grid grid--two">
+    <section class="card" data-keyvault-card>
+        <header class="card__head"><h2>Demo secret</h2><span class="chip @(status.Mode == "placeholder" ? "chip--off" : "chip--ok")" data-keyvault-mode="@status.Mode">@modeText</span></header>
+        <dl class="facts">
+            <dt>Secret name</dt><dd class="mono" data-kv="name">@status.SecretName</dd>
+            <dt>Vault</dt><dd class="mono" data-kv="vault">@(status.VaultName ?? "not configured")</dd>
+            <dt>Version</dt><dd class="mono" data-kv="version">@(status.Version ?? "unknown")</dd>
+            <dt>Version source</dt><dd data-kv="source">@(status.VersionSource ?? "n/a")</dd>
+            <dt>Updated</dt><dd data-kv="updated">@Display.Timestamp(status.UpdatedOn)</dd>
+            <dt>Content type</dt><dd class="mono">@(status.ContentType ?? "n/a")</dd>
+            <dt>Enabled</dt><dd>@(status.Enabled is { } enabled ? (enabled ? "yes" : "no") : "n/a")</dd>
+        </dl>
+    </section>
+
+    <section class="card" data-keyvault-sync>
+        <header class="card__head"><h2>App setting versus vault</h2>
+            @if (status.InSync is { } inSync)
+            {
+                <span class="chip @(inSync ? "chip--ok" : "chip--warn")" data-kv="sync">@(inSync ? "in sync" : "setting is stale")</span>
+            }
+        </header>
+        <dl class="facts">
+            <dt>Key Vault reference</dt><dd class="mono" data-kv="setting-state">@status.SettingState</dd>
+            <dt>Setting fingerprint</dt><dd class="mono" data-kv="setting-fingerprint">@(string.IsNullOrEmpty(status.SettingFingerprint) ? "n/a" : status.SettingFingerprint)</dd>
+            <dt>Live fingerprint</dt><dd class="mono" data-kv="live-fingerprint">@(string.IsNullOrEmpty(status.LiveFingerprint) ? "n/a" : status.LiveFingerprint)</dd>
+            <dt>Checked</dt><dd>@Display.Timestamp(status.CheckedAt)</dd>
+        </dl>
+        <p class="muted small">App Service resolves <span class="mono">@@Microsoft.KeyVault(SecretUri=...)</span> into the app setting. A reference without a version is refreshed about once a day, so after you rotate the secret the setting can lag behind the vault. The live fingerprint reads the vault directly.</p>
+    </section>
+</div>
+
+<div class="grid grid--two">
+    <section class="card" data-appconfig-card>
+        <header class="card__head"><h2>App Configuration</h2><span class="chip @(Model.AppConfigurationConnected ? "chip--ok" : "chip--off")" data-appconfig-state="@(Model.AppConfigurationConnected ? "connected" : "local")">@(Model.AppConfigurationConnected ? "connected" : "local mode")</span></header>
+        <p>Site banner (<span class="mono">OrderOps:SiteBanner</span>): <strong data-appconfig-banner>@(string.IsNullOrWhiteSpace(Model.SiteBanner) ? "(not set)" : Model.SiteBanner)</strong></p>
+        <p class="muted small">@(Model.AppConfigurationConnected
+            ? "Edit the key in Azure App Configuration; the banner above the header changes within seconds, with no restart."
+            : "Local mode reads appsettings and environment variables. Set OrderOps__AppConfiguration__ConnectionString to switch to Azure App Configuration.")</p>
+    </section>
+
+    <section class="card">
+        <header class="card__head"><h2>How to try it</h2></header>
+        <ol class="plain-list">
+            <li>Create a new version of the secret <span class="mono">@status.SecretName</span> in the vault.</li>
+            <li>Reload this page: the <em>Version</em> and <em>Live fingerprint</em> change immediately.</li>
+            <li>The <em>Setting fingerprint</em> follows when App Service refreshes the reference, or after you restart the app.</li>
+            <li>Pin a version in the reference (<span class="mono">.../secrets/@status.SecretName/&lt;version&gt;</span>) to remove the lag.</li>
+        </ol>
+    </section>
+</div>

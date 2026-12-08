@@ -1,0 +1,18 @@
+@model OrderFormViewModel
+@{
+    ViewData["Title"] = Model.Express ? "Express checkout" : "New order";
+    ViewData["PersonaReturnPath"] = "/orders/new";
+}
+
+@if (Model.Express)
+{
+    <partial name="_ExpressForm" model="Model" />
+}
+else
+{
+    <partial name="_ClassicForm" model="Model" />
+}
+
+@section Scripts {
+    <script src="~/js/order-form.js" asp-append-version="true" defer></script>
+}

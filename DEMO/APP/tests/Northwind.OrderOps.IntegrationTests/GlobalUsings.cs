@@ -1,0 +1,9 @@
+global using System.Net;
+global using System.Net.Http.Json;
+global using System.Text.Json;
+global using AngleSharp.Html.Dom;
+global using Microsoft.Extensions.Configuration;
+global using Microsoft.Extensions.DependencyInjection;
+global using Northwind.OrderOps.IntegrationTests.Support;
+global using Northwind.OrderOps.Tests;
+global using Northwind.OrderOps.Web.Configuration;

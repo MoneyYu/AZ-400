@@ -1,0 +1,85 @@
+@model OrdersIndexViewModel
+@{
+    ViewData["Title"] = "Orders";
+}
+
+<header class="page-head">
+    <div>
+        <p class="eyebrow">Orders</p>
+        <h1>Order book</h1>
+        <p class="lead">@Display.Plural(Model.Orders.Count, "order") shown@(Model.MineOnly ? $" for {Model.Persona.CustomerName}" : "").</p>
+    </div>
+    <p class="actions"><a class="btn btn--primary" href="/orders/new"><svg class="icon" aria-hidden="true"><use href="#i-plus" /></svg>New order</a></p>
+</header>
+
+<form method="get" action="/orders" class="filters">
+    <label class="field">
+        <span>Status</span>
+        <select name="status">
+            <option value="">Any status</option>
+            @foreach (var status in OrderStatuses.All)
+            {
+                <option value="@status" selected="@string.Equals(status, Model.Status, StringComparison.OrdinalIgnoreCase)">@status</option>
+            }
+        </select>
+    </label>
+    <label class="field field--grow">
+        <span>Customer</span>
+        <input type="search" name="customer" value="@Model.Customer" placeholder="Part of a customer name" autocomplete="off" />
+    </label>
+    <label class="check"><input type="checkbox" name="mine" value="true" checked="@Model.MineOnly" /><span>Only @Model.Persona.CustomerName</span></label>
+    <button class="btn btn--primary" type="submit">Apply</button>
+    <a class="btn btn--ghost" href="/orders">Reset</a>
+</form>
+
+@if (Model.Orders.Count == 0)
+{
+    <div class="empty">
+        <p><strong>No orders match.</strong></p>
+        <p class="muted">Change the filters, or <a href="/orders/new">place a new order</a>.</p>
+    </div>
+}
+else
+{
+    <div class="card card--flush">
+        <div class="table-wrap">
+            <table class="table" data-orders-table>
+                <thead>
+                    <tr>
+                        <th scope="col">Order</th>
+                        <th scope="col">Customer</th>
+                        <th scope="col">Status</th>
+                        <th scope="col" class="num">Lines</th>
+                        <th scope="col" class="num">Total</th>
+                        <th scope="col"><span class="visually-hidden">Attachment</span></th>
+                    </tr>
+                </thead>
+                <tbody>
+                    @foreach (var order in Model.Orders)
+                    {
+                        <tr data-order="@order.Id">
+                            <td>
+                                <a class="mono" href="/orders/@Uri.EscapeDataString(order.Id)">@order.Id</a>
+                                @if (order.CreatedByThisApp)
+                                {
+                                    <span class="chip chip--new" title="Created in this app, not part of the seed data">new</span>
+                                }
+                                <br /><span class="muted small">@Display.Date(order.OrderDate)</span>
+                            </td>
+                            <td>@order.CustomerName<br /><span class="muted small">@order.ShippingAddress.City, @order.ShippingAddress.State</span></td>
+                            <td><partial name="_StatusBadge" model="order.Status" /></td>
+                            <td class="num">@order.LineItems.Count</td>
+                            <td class="num">@Display.Money(order.Total)</td>
+                            <td class="num">
+                                @if (!string.IsNullOrWhiteSpace(order.AttachmentFile))
+                                {
+                                    <a href="/attachments/@Uri.EscapeDataString(order.AttachmentFile)" title="@order.AttachmentFile" aria-label="Attachment @order.AttachmentFile"><svg class="icon" aria-hidden="true"><use href="#i-clip" /></svg></a>
+                                }
+                            </td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        </div>
+    </div>
+}

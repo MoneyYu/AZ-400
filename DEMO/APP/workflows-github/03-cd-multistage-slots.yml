@@ -1,0 +1,119 @@
+# 匯出後路徑：.github/workflows/03-cd-multistage-slots.yml
+# M03/M04：同一份 ZIP 部署到 staging，smoke test 對 git SHA / version，
+# production environment 的 Required reviewers 在 GitHub Settings > Environments 設定。
+# YAML 不能代替那個 UI 核准。rollback 再 swap 一次，把前一版換回來。
+name: 03 CD multistage slots
+
+on:
+  workflow_dispatch:
+    inputs:
+      action:
+        description: deploy builds once and swaps after review. rollback swaps back.
+        type: choice
+        options:
+          - deploy
+          - rollback
+        default: deploy
+      version:
+        description: SemVer for the deploy package, for example 1.1.0
+        type: string
+        default: "1.1.0"
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    if: inputs.action == 'deploy'
+    uses: ./.github/workflows/_reusable-dotnet-build.yml
+    with:
+      version: ${{ inputs.version }}
+
+  deploy-staging:
+    name: Deploy staging slot
+    needs: build
+    runs-on: ubuntu-latest
+    environment: staging
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: northwind-package
+          path: dist
+      - uses: azure/login@v2
+        with:
+          creds: ${{ secrets.AZURE_CREDENTIALS }}
+      - name: Deploy and verify staging
+        shell: pwsh
+        env:
+          AZURE_RESOURCE_GROUP: ${{ vars.AZURE_RESOURCE_GROUP }}
+          AZURE_WEBAPP_NAME: ${{ vars.AZURE_WEBAPP_NAME }}
+          EXPECTED_VERSION: ${{ needs.build.outputs.version }}
+          EXPECTED_SHA: ${{ needs.build.outputs.commit-sha }}
+        run: |
+          ./scripts/Deploy-WebAppSlot.ps1 `
+            -ResourceGroup $env:AZURE_RESOURCE_GROUP `
+            -WebAppName $env:AZURE_WEBAPP_NAME `
+            -Slot staging `
+            -PackagePath (Get-ChildItem dist/northwind-orderops-*.zip | Select-Object -First 1).FullName `
+            -ExpectedVersion $env:EXPECTED_VERSION `
+            -ExpectedSha $env:EXPECTED_SHA
+
+  swap-production:
+    name: Swap to production
+    needs: [build, deploy-staging]
+    runs-on: ubuntu-latest
+    environment: production
+    steps:
+      - uses: azure/login@v2
+        with:
+          creds: ${{ secrets.AZURE_CREDENTIALS }}
+      - name: Swap staging into production
+        shell: pwsh
+        env:
+          AZURE_RESOURCE_GROUP: ${{ vars.AZURE_RESOURCE_GROUP }}
+          AZURE_WEBAPP_NAME: ${{ vars.AZURE_WEBAPP_NAME }}
+        run: |
+          az webapp deployment slot swap `
+            --resource-group $env:AZURE_RESOURCE_GROUP `
+            --name $env:AZURE_WEBAPP_NAME `
+            --slot staging `
+            --target-slot production
+          if ($LASTEXITCODE -ne 0) { throw "Slot swap failed." }
+      - uses: actions/checkout@v4
+      - name: Smoke test production SHA
+        shell: pwsh
+        env:
+          AZURE_RESOURCE_GROUP: ${{ vars.AZURE_RESOURCE_GROUP }}
+          AZURE_WEBAPP_NAME: ${{ vars.AZURE_WEBAPP_NAME }}
+          EXPECTED_VERSION: ${{ needs.build.outputs.version }}
+          EXPECTED_SHA: ${{ needs.build.outputs.commit-sha }}
+        run: |
+          ./scripts/Deploy-WebAppSlot.ps1 -VerifyOnly `
+            -ResourceGroup $env:AZURE_RESOURCE_GROUP `
+            -WebAppName $env:AZURE_WEBAPP_NAME `
+            -ExpectedVersion $env:EXPECTED_VERSION `
+            -ExpectedSha $env:EXPECTED_SHA
+
+  rollback:
+    name: Swap back
+    if: inputs.action == 'rollback'
+    runs-on: ubuntu-latest
+    environment: production
+    steps:
+      - uses: azure/login@v2
+        with:
+          creds: ${{ secrets.AZURE_CREDENTIALS }}
+      - name: Swap again to restore the previous version
+        shell: pwsh
+        env:
+          AZURE_RESOURCE_GROUP: ${{ vars.AZURE_RESOURCE_GROUP }}
+          AZURE_WEBAPP_NAME: ${{ vars.AZURE_WEBAPP_NAME }}
+        run: |
+          az webapp deployment slot swap `
+            --resource-group $env:AZURE_RESOURCE_GROUP `
+            --name $env:AZURE_WEBAPP_NAME `
+            --slot staging `
+            --target-slot production
+          if ($LASTEXITCODE -ne 0) { throw "Rollback swap failed." }
+          Write-Host "Swap is its own rollback. Confirm /api/info on the production hostname."

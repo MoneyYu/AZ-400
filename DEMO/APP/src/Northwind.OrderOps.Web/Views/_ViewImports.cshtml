@@ -1,0 +1,13 @@
+@using Microsoft.AspNetCore.Http
+@using Microsoft.Extensions.Options
+@using Northwind.OrderOps.Web.Configuration
+@using Northwind.OrderOps.Web.Domain
+@using Northwind.OrderOps.Web.Features
+@using Northwind.OrderOps.Web.Models
+@using Northwind.OrderOps.Web.Services
+@addTagHelper *, Microsoft.AspNetCore.Mvc.TagHelpers
+@inject FeatureGate Features
+@inject BuildInfo Build
+@inject OrderOpsSettings Settings
+@inject IOptionsMonitor<OrderOpsOptions> Options
+@inject IOptionsMonitor<DiagnosticsOptions> DiagnosticsMonitor

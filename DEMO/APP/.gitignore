@@ -1,0 +1,16 @@
+/dist/
+/App_Data/
+**/bin/
+**/obj/
+TestResults/
+*.user
+*.suo
+.vs/
+.env
+.env.*
+nuget-local.config
+terraform.tfstate*
+*.tfstate*
+*.tfvars
+*.tfvars.json
+*.auto.tfvars

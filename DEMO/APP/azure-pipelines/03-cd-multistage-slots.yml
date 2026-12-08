@@ -1,0 +1,144 @@
+# M03/M04：build once，部署 staging slot，smoke test SHA，再由 production environment 核准後 swap。
+#
+# UI 前置（開課前做一次，YAML 不會自動建立核准）：
+#   Pipelines > Environments > production
+#   1. Approvals and checks > Approvals，指定講師帳號。
+#   2. 再加一個 Pre-deployment gate（Invoke REST API、Azure Monitor 或 Business Hours 皆可）。
+#   staging environment 可先不加核准，讓學員看到「只有 production 會停下來」。
+# 第一次若 environment 是跑 pipeline 時自動建立的，那次不會等待。請先建好再示範。
+trigger: none
+pr: none
+
+pool:
+  vmImage: ubuntu-latest
+
+parameters:
+  - name: azureServiceConnection
+    displayName: Azure service connection
+    type: string
+    default: <azure-service-connection>
+  - name: resourceGroup
+    displayName: Resource group
+    type: string
+    default: <resource-group>
+  - name: webAppName
+    displayName: App Service name
+    type: string
+    default: <webapp-name>
+  - name: version
+    displayName: Package version
+    type: string
+    default: 1.1.0
+  - name: action
+    displayName: deploy or rollback
+    type: string
+    default: deploy
+    values:
+      - deploy
+      - rollback
+
+stages:
+  - stage: Build
+    displayName: Build once
+    condition: eq('${{ parameters.action }}', 'deploy')
+    jobs:
+      - job: Build
+        steps:
+          - template: templates/dotnet-build.yml
+            parameters:
+              version: ${{ parameters.version }}
+
+  - stage: DeployStaging
+    displayName: Deploy staging slot
+    dependsOn: Build
+    condition: and(succeeded(), eq('${{ parameters.action }}', 'deploy'))
+    jobs:
+      - deployment: DeployStaging
+        displayName: Deploy staging
+        environment: staging
+        strategy:
+          runOnce:
+            deploy:
+              steps:
+                - checkout: self
+                - download: current
+                  artifact: drop
+                - template: templates/deploy-webapp-slot.yml
+                  parameters:
+                    azureServiceConnection: ${{ parameters.azureServiceConnection }}
+                    resourceGroup: ${{ parameters.resourceGroup }}
+                    webAppName: ${{ parameters.webAppName }}
+                    slotName: staging
+                    packagePath: $(Pipeline.Workspace)/drop/northwind-orderops-*.zip
+                    expectedVersion: ${{ parameters.version }}
+                    expectedSha: $(Build.SourceVersion)
+                - template: templates/smoke-test.yml
+                  parameters:
+                    azureServiceConnection: ${{ parameters.azureServiceConnection }}
+                    resourceGroup: ${{ parameters.resourceGroup }}
+                    webAppName: ${{ parameters.webAppName }}
+                    slotName: staging
+                    expectedVersion: ${{ parameters.version }}
+                    expectedSha: $(Build.SourceVersion)
+
+  - stage: PromoteProduction
+    displayName: Approve and swap
+    dependsOn: DeployStaging
+    condition: and(succeeded(), eq('${{ parameters.action }}', 'deploy'))
+    jobs:
+      - deployment: PromoteProduction
+        displayName: Swap into production
+        environment: production
+        strategy:
+          runOnce:
+            deploy:
+              steps:
+                - checkout: self
+                - task: AzureCLI@2
+                  displayName: Swap staging into production
+                  inputs:
+                    azureSubscription: ${{ parameters.azureServiceConnection }}
+                    scriptType: pscore
+                    scriptLocation: inlineScript
+                    inlineScript: |
+                      az webapp deployment slot swap `
+                        --resource-group '${{ parameters.resourceGroup }}' `
+                        --name '${{ parameters.webAppName }}' `
+                        --slot staging `
+                        --target-slot production
+                      if ($LASTEXITCODE -ne 0) { throw "Slot swap failed." }
+                - template: templates/smoke-test.yml
+                  parameters:
+                    azureServiceConnection: ${{ parameters.azureServiceConnection }}
+                    resourceGroup: ${{ parameters.resourceGroup }}
+                    webAppName: ${{ parameters.webAppName }}
+                    expectedVersion: ${{ parameters.version }}
+                    expectedSha: $(Build.SourceVersion)
+
+  - stage: Rollback
+    displayName: Swap back
+    dependsOn: []
+    condition: eq('${{ parameters.action }}', 'rollback')
+    jobs:
+      - deployment: Rollback
+        displayName: Swap back to the previous version
+        environment: production
+        strategy:
+          runOnce:
+            deploy:
+              steps:
+                - checkout: self
+                - task: AzureCLI@2
+                  displayName: Swap again
+                  inputs:
+                    azureSubscription: ${{ parameters.azureServiceConnection }}
+                    scriptType: pscore
+                    scriptLocation: inlineScript
+                    inlineScript: |
+                      az webapp deployment slot swap `
+                        --resource-group '${{ parameters.resourceGroup }}' `
+                        --name '${{ parameters.webAppName }}' `
+                        --slot staging `
+                        --target-slot production
+                      if ($LASTEXITCODE -ne 0) { throw "Rollback swap failed." }
+                      Write-Host "A second swap restores the previous production version."

@@ -1,0 +1,63 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+
+  <PropertyGroup>
+    <AssemblyName>Northwind.OrderOps.Web</AssemblyName>
+    <RootNamespace>Northwind.OrderOps.Web</RootNamespace>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
+    <DefaultItemExcludes>$(DefaultItemExcludes);App_Data/**</DefaultItemExcludes>
+    <Description>Northwind OrderOps: ASP.NET Core MVC and REST API for the AZ-400 classroom demo.</Description>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Azure.Data.Tables" Version="12.13.0" />
+    <PackageReference Include="Azure.Storage.Blobs" Version="12.30.2" />
+    <PackageReference Include="Azure.Security.KeyVault.Secrets" Version="4.12.0" />
+    <PackageReference Include="Azure.Identity" Version="1.21.0" />
+    <PackageReference Include="Azure.Extensions.AspNetCore.DataProtection.Blobs" Version="1.5.5" />
+    <PackageReference Include="Microsoft.Azure.AppConfiguration.AspNetCore" Version="8.6.1" />
+    <PackageReference Include="Microsoft.FeatureManagement.AspNetCore" Version="4.8.0" />
+    <PackageReference Include="Azure.Monitor.OpenTelemetry.AspNetCore" Version="1.6.0" />
+    <PackageReference Include="OpenTelemetry.Extensions.Hosting" Version="1.21.0" />
+    <PackageReference Include="OpenTelemetry.Instrumentation.AspNetCore" Version="1.21.0" />
+    <PackageReference Include="OpenTelemetry.Instrumentation.Http" Version="1.21.0" />
+    <PackageReference Include="OpenTelemetry.Instrumentation.Runtime" Version="1.21.0" />
+    <PackageReference Include="OpenTelemetry.Exporter.Console" Version="1.21.0" />
+  </ItemGroup>
+
+  <!--
+    Northwind.Pricing source switch (M07 dependency management).
+      default      : ProjectReference to src\Northwind.Pricing
+      package mode : dotnet restore/build/test/publish ... -p:UseNuGetPricingPackage=true -p:PricingPackageVersion=1.1.0
+    Pass the same two properties to every command; the ProjectReference is not part of the project in package mode.
+  -->
+  <ItemGroup Condition="'$(UseNuGetPricingPackage)' != 'true'">
+    <ProjectReference Include="..\Northwind.Pricing\Northwind.Pricing.csproj" />
+  </ItemGroup>
+
+  <ItemGroup Condition="'$(UseNuGetPricingPackage)' == 'true'">
+    <PackageReference Include="Northwind.Pricing" Version="[$(PricingPackageVersion)]" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <AssemblyAttribute Include="System.Reflection.AssemblyMetadataAttribute">
+      <_Parameter1>PricingSource</_Parameter1>
+      <_Parameter2 Condition="'$(UseNuGetPricingPackage)' == 'true'">NuGet package</_Parameter2>
+      <_Parameter2 Condition="'$(UseNuGetPricingPackage)' != 'true'">Project reference</_Parameter2>
+    </AssemblyAttribute>
+    <InternalsVisibleTo Include="Northwind.OrderOps.UnitTests" />
+    <InternalsVisibleTo Include="Northwind.OrderOps.IntegrationTests" />
+  </ItemGroup>
+
+  <!-- The seed files live in sample-data\ at the root of DEMO\APP; they travel with the build and the publish output. -->
+  <ItemGroup>
+    <Content Include="..\..\sample-data\seed-*.json" Link="sample-data\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <Content Include="..\..\sample-data\attachments\**" Link="sample-data\attachments\%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <Content Update="featureflags.local.json" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
+
+  <Target Name="RequirePricingPackageVersion" BeforeTargets="_CheckForInvalidConfigurationAndPlatform;CollectPackageReferences" Condition="'$(UseNuGetPricingPackage)' == 'true' and '$(PricingPackageVersion)' == ''">
+    <Error Code="NWPRICING01" Text="UseNuGetPricingPackage=true needs a version: pass -p:PricingPackageVersion=1.1.0 to restore, build, test and publish." />
+  </Target>
+
+</Project>

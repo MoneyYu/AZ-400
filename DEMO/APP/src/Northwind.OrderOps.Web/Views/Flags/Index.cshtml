@@ -1,0 +1,115 @@
+@model FlagsViewModel
+@{
+    ViewData["Title"] = "Feature flags";
+    var current = Model.Current.Persona;
+}
+
+<header class="page-head">
+    <div>
+        <p class="eyebrow">Feature flags</p>
+        <h1>Who sees what</h1>
+        <p class="lead">Every cell below is evaluated live by <span class="mono">Microsoft.FeatureManagement</span> with the targeting filter. Flag definitions come from @(Settings.UseAppConfiguration ? "Azure App Configuration (refreshed about every 5 seconds)" : "featureflags.local.json in the app folder").</p>
+    </div>
+</header>
+
+<section class="persona-cards" aria-label="Demo personas">
+    @foreach (var persona in DemoPersonas.All)
+    {
+        var isCurrent = persona.Id == current.Id;
+        var on = Model.Rows.Where(row => row.Cells.Any(cell => cell.Persona.Id == persona.Id && cell.Enabled)).Select(row => row.Info.Title).ToList();
+        <article class="persona-card @(isCurrent ? "is-current" : null)" data-persona-card="@persona.Id">
+            <header>
+                <span class="avatar avatar--large avatar--@persona.Id" aria-hidden="true">@persona.Initial</span>
+                <div>
+                    <h2>@persona.DisplayName</h2>
+                    <p class="muted small">@persona.Role · @persona.CustomerName</p>
+                </div>
+                @if (isCurrent)
+                {
+                    <span class="chip chip--ok">you</span>
+                }
+            </header>
+            <p class="persona-card__label">@persona.Label</p>
+            <dl class="facts facts--inline">
+                <dt>User id</dt><dd class="mono">@persona.Id</dd>
+                <dt>Groups</dt><dd>@(persona.Groups.Count == 0 ? "none" : string.Join(", ", persona.Groups))</dd>
+                <dt>Flags on</dt><dd>@(on.Count == 0 ? "none" : string.Join(", ", on))</dd>
+            </dl>
+            @if (!isCurrent)
+            {
+                <a class="btn btn--small" href="/flags?persona=@persona.Id" data-switch-persona="@persona.Id">View as @persona.DisplayName</a>
+            }
+        </article>
+    }
+</section>
+
+<section class="card card--flush">
+    <header class="card__head card__head--padded"><h2>Evaluation matrix</h2><span class="muted small">Same build, same flags, different audience.</span></header>
+    <div class="table-wrap">
+        <table class="table table--matrix" data-flag-matrix>
+            <thead>
+                <tr>
+                    <th scope="col">Flag</th>
+                    @foreach (var persona in DemoPersonas.All)
+                    {
+                        <th scope="col" class="@(persona.Id == current.Id ? "is-current" : null)">@persona.DisplayName</th>
+                    }
+                    <th scope="col">Rollout</th>
+                </tr>
+            </thead>
+            <tbody>
+                @foreach (var row in Model.Rows)
+                {
+                    <tr data-flag-row="@row.Info.Name">
+                        <th scope="row">
+                            <span class="mono">@row.Info.Name</span><br />
+                            <span class="muted small">@row.Info.Description</span><br />
+                            <span class="small"><strong>Visible as:</strong> @row.Info.Effect</span>
+                        </th>
+                        @foreach (var cell in row.Cells)
+                        {
+                            <td class="@(cell.Persona.Id == current.Id ? "is-current" : null)" data-flag-cell="@row.Info.Name:@cell.Persona.Id" data-state="@(cell.Enabled ? "on" : "off")">
+                                <span class="chip @(cell.Enabled ? "chip--ok" : "chip--off")">@(cell.Enabled ? "ON" : "OFF")</span>
+                            </td>
+                        }
+                        <td class="small">
+                            @if (row.Rollout.IsTargeted)
+                            {
+                                <span>Targeting filter</span>
+                                <ul class="plain">
+                                    @if (row.Rollout.Users.Count > 0)
+                                    {
+                                        <li>users: <span class="mono">@string.Join(", ", row.Rollout.Users)</span></li>
+                                    }
+                                    @foreach (var group in row.Rollout.Groups)
+                                    {
+                                        <li>group: @group</li>
+                                    }
+                                    @if (row.Rollout.DefaultPercentage is { } percentage)
+                                    {
+                                        <li>everyone else: <strong>@percentage.ToString("0.##", System.Globalization.CultureInfo.InvariantCulture)%</strong></li>
+                                    }
+                                </ul>
+                            }
+                            else
+                            {
+                                <span class="muted">Plain on/off switch</span>
+                            }
+                        </td>
+                    </tr>
+                }
+            </tbody>
+        </table>
+    </div>
+</section>
+
+<section class="card">
+    <h2>How the 50% rollout works</h2>
+    <ol class="plain-list">
+        <li>The targeting filter hashes the user id together with the flag name into a bucket from 0 to 100. Users below the rollout percentage get the feature.</li>
+        <li>The hash is stable: a person always gets the same answer, and a different flag name gives a different bucket.</li>
+        <li><strong>Alice</strong> and <strong>Bob</strong> carry no group, so the default rollout decides. With the lab settings they land on different sides of the 50% line.</li>
+        <li><strong>Beta tester</strong> is named in the audience (user <span class="mono">beta</span>, group <span class="mono">Beta</span>), so the flag is on regardless of the bucket.</li>
+        <li>Change the percentage in Azure App Configuration and refresh this page; the matrix follows within seconds.</li>
+    </ol>
+</section>
