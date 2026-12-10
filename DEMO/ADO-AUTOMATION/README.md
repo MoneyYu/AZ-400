@@ -17,7 +17,8 @@ identical bytes whether generated separately or together. As with seeded
 `System.Random`, distinct signed seeds such as `1` and `-1` can share a
 sequence. Generation overwrites the selected scenario's files. `-ValidateOnly`
 reads the selected files without writing and fails on invalid counts, links, or
-monetary totals. Required amounts must be non-null JSON numbers exactly
+monetary totals. Each order's `lineItems` must be a nonempty JSON array.
+Required amounts must be non-null JSON numbers exactly
 representable by `.NET decimal`; optional line discounts may be null. Integer
 fields must be JSON integer literals in the applicable 32-bit range.
 `storyPoints` may be null for non-story items. For Northwind it also checks

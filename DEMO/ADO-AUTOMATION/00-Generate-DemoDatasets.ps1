@@ -739,11 +739,14 @@ function Test-Orders {
         Assert-Fields $order.contact @('name', 'email', 'phone') "Order $($order.id) contact"
         Assert-Fields $order.shippingAddress @('line1', 'city', 'state', 'postalCode', 'country') "Order $($order.id) shipping address"
         if ([string]$order.contact.email -notmatch '\.example$') { throw "Order $($order.id) has a non-example email address." }
-        if (@($order.lineItems).Count -eq 0) { throw "Order $($order.id) line count is zero." }
+        $jsonLines = $jsonOrder.GetProperty('lineItems')
+        if ($jsonLines.ValueKind -ne [System.Text.Json.JsonValueKind]::Array -or $jsonLines.GetArrayLength() -eq 0) {
+            throw "Order $($order.id) lineItems must be a nonempty JSON array."
+        }
+        $lineCount = $jsonLines.GetArrayLength()
         [void]$statuses.Add([string]$order.status)
         [decimal]$subtotal = 0
-        $jsonLines = $jsonOrder.GetProperty('lineItems')
-        for ($j = 0; $j -lt $order.lineItems.Count; $j++) {
+        for ($j = 0; $j -lt $lineCount; $j++) {
             $line = $order.lineItems[$j]
             Assert-Fields $line @('sku', 'quantity', 'unitPrice', 'lineTotal') "Order $($order.id) line"
             if (-not $Skus.Contains([string]$line.sku)) { throw "Order $($order.id) references unknown SKU '$($line.sku)'." }

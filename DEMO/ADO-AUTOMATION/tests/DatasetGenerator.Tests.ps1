@@ -723,3 +723,73 @@ Describe 'Dataset generator isolation and assets' {
         }
     }
 }
+
+Describe 'Dataset generator lineItems regression' {
+    BeforeAll { Initialize-Fixture }
+    AfterAll { Remove-Fixture }
+
+    It 'rejects non-array and empty lineItems for both order datasets' {
+        $script:initialRun.ExitCode | Should Be 0
+        foreach ($case in @(
+                @{ Scenario = 'NorthwindOrderOps'; Path = 'DEMO\APP\sample-data\seed-orders.json'; Index = 15 }
+                @{ Scenario = 'ContosoEShop'; Path = 'DEMO\ESHOP\sample-data\orders.json'; Index = 0 }
+            )) {
+            $fullPath = Join-Path $script:fixtureRoot $case.Path
+            $originalBytes = [IO.File]::ReadAllBytes($fullPath)
+            try {
+                foreach ($shape in @('object', 'null', 'string', 'empty')) {
+                    $orders = Read-FixtureArray $case.Path
+                    $order = $orders[$case.Index]
+                    switch ($shape) {
+                        'object' { $order.lineItems = [pscustomobject]@{ count = 0; items = @() } }
+                        'null' { $order.lineItems = $null }
+                        'string' { $order.lineItems = 'not-an-array' }
+                        'empty' { $order.lineItems = @() }
+                    }
+                    $order.subtotal = 0
+                    $order.discount = 0
+                    $order.tax = 0
+                    $order.total = 0
+                    Write-FixtureArray $case.Path $orders
+                    $result = Invoke-FixtureGenerator @('-Scenario', $case.Scenario, '-ValidateOnly')
+                    $result.ExitCode | Should Not Be 0
+                    $result.Output | Should Match 'lineItems'
+                    [IO.File]::WriteAllBytes($fullPath, $originalBytes)
+                }
+            }
+            finally {
+                [IO.File]::WriteAllBytes($fullPath, $originalBytes)
+            }
+        }
+    }
+
+    It 'checks arithmetic on every line of a nonempty array' {
+        $script:initialRun.ExitCode | Should Be 0
+        foreach ($case in @(
+                @{ Scenario = 'NorthwindOrderOps'; Path = 'DEMO\APP\sample-data\seed-orders.json'; Index = 16 }
+                @{ Scenario = 'ContosoEShop'; Path = 'DEMO\ESHOP\sample-data\orders.json'; Index = 1 }
+            )) {
+            $fullPath = Join-Path $script:fixtureRoot $case.Path
+            $originalBytes = [IO.File]::ReadAllBytes($fullPath)
+            try {
+                $orders = Read-FixtureArray $case.Path
+                $order = $orders[$case.Index]
+                @($order.lineItems).Count | Should Be 2
+                $order.lineItems[1].quantity = 1
+                $order.lineItems[1].unitPrice = 1
+                $order.lineItems[1].lineTotal = 0
+                $order.subtotal = [decimal]$order.lineItems[0].lineTotal
+                $order.discount = 0
+                $order.tax = [Math]::Round($order.subtotal * [decimal]0.0825, 2, [MidpointRounding]::AwayFromZero)
+                $order.total = $order.subtotal + $order.tax
+                Write-FixtureArray $case.Path $orders
+                $result = Invoke-FixtureGenerator @('-Scenario', $case.Scenario, '-ValidateOnly')
+                $result.ExitCode | Should Not Be 0
+                $result.Output | Should Match 'line arithmetic'
+            }
+            finally {
+                [IO.File]::WriteAllBytes($fullPath, $originalBytes)
+            }
+        }
+    }
+}

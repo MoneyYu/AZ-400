@@ -15,7 +15,8 @@ pwsh -NoProfile -Command "Invoke-Pester -Script .\DEMO\ADO-AUTOMATION\tests\Data
 `-Seed` 預設為 `4002026`；相同情境與 seed 無論分開或一起產生，輸出位元組
 皆相同。與使用 seed 的 `System.Random` 一樣，不同的有號 seed（例如 `1` 與
 `-1`）可能產生相同序列。產生時會覆寫所選情境的檔案；`-ValidateOnly` 只讀取
-檔案，數量、關聯或金額有誤時會失敗。必要金額必須是非 null、可由
+檔案，數量、關聯或金額有誤時會失敗。每筆訂單的 `lineItems` 必須是非空的
+JSON 陣列。必要金額必須是非 null、可由
 `.NET decimal` 精確表示的 JSON 數字；可選的明細折扣可以是 null。整數欄位
 必須是符合各欄位 32 位元範圍的 JSON 整數字面值；非 Story 項目的
 `storyPoints` 可以是 null。Northwind 也會檢查參照的發票與型錄圖片。
