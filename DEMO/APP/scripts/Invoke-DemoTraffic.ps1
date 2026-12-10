@@ -8,6 +8,7 @@
   Each request uses a new HttpClient with cookies disabled, so ARRAffinity cannot stick.
   Stop with -DurationSeconds, -MaxRequests, or both (whichever comes first).
   -FailUnderPercent exits non-zero when the validated 2xx/3xx rate is below the threshold.
+  -ReadyFile and -StopFile coordinate a bounded, same-job probe around a slot swap.
 #>
 [CmdletBinding()]
 param(
@@ -32,12 +33,23 @@ param(
 
     [string[]]$ExpectedShas = @(),
 
+    [switch]$RequireExactSha,
+
     [string[]]$ExpectedRevisions = @(),
 
     [string]$RequireSlot,
 
     [ValidateRange(1, 10000)]
-    [int]$MinRequiredSlotRequests = 1
+    [int]$MinRequiredSlotRequests = 1,
+
+    [string]$RequireSha,
+
+    [ValidateRange(1, 10000)]
+    [int]$MinRequiredShaRequests = 1,
+
+    [string]$ReadyFile,
+
+    [string]$StopFile
 )
 
 $ErrorActionPreference = 'Stop'
@@ -46,6 +58,12 @@ if ($DurationSeconds -le 0 -and $MaxRequests -le 0) {
 }
 if ($DurationSeconds -lt 0 -or $MaxRequests -lt 0) {
     throw "Bounds must be zero or positive."
+}
+if ($RequireExactSha -and $ExpectedShas.Count -eq 0) {
+    throw '-RequireExactSha needs at least one expected SHA.'
+}
+if ($ReadyFile -and $StopFile -and $ReadyFile -eq $StopFile) {
+    throw 'ReadyFile and StopFile must be different paths.'
 }
 
 $base = $BaseUrl.TrimEnd('/')
@@ -105,6 +123,7 @@ $client.DefaultRequestHeaders.TryAddWithoutValidation('Pragma', 'no-cache') | Ou
 
 $counts = @{}
 $requiredSlotCount = 0
+$requiredShaCount = 0
 $total = 0
 $healthy = 0
 $failed = 0
@@ -113,6 +132,7 @@ try {
     while ($true) {
         if ($MaxRequests -gt 0 -and $total -ge $MaxRequests) { break }
         if ($DurationSeconds -gt 0 -and ((Get-Date) - $started).TotalSeconds -ge $DurationSeconds) { break }
+        if ($StopFile -and (Test-Path -LiteralPath $StopFile)) { break }
 
         $total++
         $uri = "{0}{1}{2}n={3}" -f $base, $Path, $(if ($Path.Contains('?')) { '&' } else { '?' }), $total
@@ -141,8 +161,10 @@ try {
                         $metadataValid = $metadataValid -and [bool](
                             $ExpectedShas | Where-Object {
                                 $sha.Equals($_, [StringComparison]::OrdinalIgnoreCase) -or
-                                $sha.StartsWith($_, [StringComparison]::OrdinalIgnoreCase) -or
-                                $_.StartsWith($sha, [StringComparison]::OrdinalIgnoreCase)
+                                (-not $RequireExactSha -and (
+                                    $sha.StartsWith($_, [StringComparison]::OrdinalIgnoreCase) -or
+                                    $_.StartsWith($sha, [StringComparison]::OrdinalIgnoreCase)
+                                ))
                             } | Select-Object -First 1
                         )
                     }
@@ -165,8 +187,14 @@ try {
             }
             if ($status -ge 200 -and $status -lt 400 -and $metadataValid) {
                 $healthy++
+                if ($ReadyFile -and -not (Test-Path -LiteralPath $ReadyFile)) {
+                    [IO.File]::WriteAllText($ReadyFile, 'ready')
+                }
                 if (-not [string]::IsNullOrWhiteSpace($RequireSlot) -and $slot -eq $RequireSlot) {
                     $requiredSlotCount++
+                }
+                if (-not [string]::IsNullOrWhiteSpace($RequireSha) -and $sha -ieq $RequireSha) {
+                    $requiredShaCount++
                 }
             }
             else {
@@ -197,6 +225,9 @@ if ($total -eq 0) { throw "No requests were sent." }
 $rate = 100.0 * $healthy / $total
 if (-not [string]::IsNullOrWhiteSpace($RequireSlot) -and $requiredSlotCount -lt $MinRequiredSlotRequests) {
     throw "Required slot '$RequireSlot' was observed $requiredSlotCount time(s); expected at least $MinRequiredSlotRequests valid response(s)."
+}
+if (-not [string]::IsNullOrWhiteSpace($RequireSha) -and $requiredShaCount -lt $MinRequiredShaRequests) {
+    throw "Required SHA '$RequireSha' was observed $requiredShaCount time(s); expected at least $MinRequiredShaRequests valid response(s)."
 }
 if ($FailUnderPercent -gt 0 -and $rate -lt $FailUnderPercent) {
     throw "Zero-downtime success ${rate}% is below $FailUnderPercent%."

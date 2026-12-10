@@ -1,0 +1,92 @@
+# Snapshot first. Artifacts are run-scoped: restore downloads the specified prior run,
+# or snapshotPath must refer to a file deliberately placed on this agent.
+trigger: none
+pr: none
+
+parameters:
+  - name: azureServiceConnection
+    type: string
+    default: <azure-service-connection>
+  - name: appConfigurationStore
+    type: string
+    default: <app-configuration-store>
+  - name: action
+    type: string
+    default: snapshot
+    values:
+      - snapshot
+      - toggle-banner
+      - promote-ring
+      - dark-launch
+      - restore
+  - name: targetState
+    type: string
+    default: enabled
+    values:
+      - enabled
+      - disabled
+  - name: ring
+    type: string
+    default: Beta
+    values:
+      - Beta
+      - '50'
+      - '100'
+  - name: snapshotPath
+    type: string
+    default: $(Build.ArtifactStagingDirectory)/feature-flags/flags.json
+  - name: snapshotRunId
+    type: number
+    default: 0
+  - name: agentPool
+    type: string
+    default: AZ400-SelfHosted-Sandbox
+
+pool:
+  ${{ if eq(parameters.agentPool, 'Hosted') }}:
+    vmImage: ubuntu-latest
+  ${{ else }}:
+    name: ${{ parameters.agentPool }}
+    demands:
+      - Agent.OS -equals Linux
+
+stages:
+  - stage: FeatureFlags
+    displayName: Snapshot or change feature flags
+    jobs:
+      - job: ManageFlags
+        steps:
+          - checkout: self
+          - ${{ if and(eq(parameters.action, 'restore'), ne(parameters.snapshotRunId, 0)) }}:
+              - task: DownloadPipelineArtifact@2
+                displayName: Download prior snapshot
+                inputs:
+                  buildType: specific
+                  project: $(System.TeamProject)
+                  definition: $(System.DefinitionId)
+                  buildVersionToDownload: specific
+                  pipelineId: ${{ parameters.snapshotRunId }}
+                  artifactName: feature-flags
+                  targetPath: $(Build.ArtifactStagingDirectory)/feature-flags
+          - task: AzureCLI@2
+            displayName: Manage App Configuration flags
+            env:
+              STORE_NAME: ${{ parameters.appConfigurationStore }}
+              ACTION: ${{ parameters.action }}
+              TARGET_STATE: ${{ parameters.targetState }}
+              RING: ${{ parameters.ring }}
+              SNAPSHOT_PATH: ${{ parameters.snapshotPath }}
+            inputs:
+              azureSubscription: ${{ parameters.azureServiceConnection }}
+              scriptType: pscore
+              scriptLocation: inlineScript
+              inlineScript: |
+                $ErrorActionPreference = 'Stop'
+                ./scripts/Manage-DemoFeatureFlags.ps1 -Action $env:ACTION -StoreName $env:STORE_NAME `
+                  -SnapshotPath $env:SNAPSHOT_PATH -TargetState $env:TARGET_STATE -Ring $env:RING
+          - ${{ if eq(parameters.action, 'snapshot') }}:
+              - task: PublishPipelineArtifact@1
+                displayName: Publish flag snapshot
+                inputs:
+                  targetPath: ${{ parameters.snapshotPath }}
+                  artifact: feature-flags

@@ -154,6 +154,97 @@ Feed URL 與驗證由 `Build-DeployPackage.ps1`、GitHub Actions 或 `NuGetAuthe
 
 輸出位於 `dist\`；publish 內容直接在 ZIP 根目錄，Linux App Service 可用 Run From Package 部署。
 
+## Azure Pipelines 課堂操作
+
+以下路徑以匯出的班級 repository 根目錄為準。將 `azure-pipelines\` 下的 YAML 註冊成 Azure
+Pipelines；`01-ci-build-test.yml` 的 Pipeline 名稱必須是 **`01-ci-build-test`**。授權 CD
+Pipeline 使用 `ciBuild` 資源，並在資源選擇器選擇成功的 `01` run。其 `drop` 包含單一 ZIP
+及記錄 version、完整 source SHA、ZIP SHA-256 的 manifest。`03`、`03b`、`04` 驗證選定成品，
+不會重新建置。
+
+所有 Linux Pipeline 預設使用 `AZ400-SelfHosted-Sandbox`，並要求 `Agent.OS=Linux`。
+明確設定 `agentPool: Hosted` 才會使用 `ubuntu-latest`，且需要 hosted parallelism。
+`01b` 也可選擇具有 `OS_CARRIER=WindowsSandbox` 的 Windows agent。它只顯示允許清單中的
+已註冊 capabilities；工作身分需要 agent pool 的 View 權限才能讀取。若查詢遭拒，會說明限制並
+顯示排程器已符合的 demands。請在選定 agent 準備 .NET 10、PowerShell 7、Azure CLI 及必要
+網路與 RBAC 權限。
+
+| Pipeline | 課堂操作 |
+| --- | --- |
+| `01-ci-build-test` | 建置及測試一次，發布帶版本的 ZIP 與 manifest。 |
+| `01b-ci-selfhosted-agent-demo` | 檢視 Linux 或 WindowsSandbox 的路由並執行測試。 |
+| `02-ci-container-acr` | 建置、掃描並記錄不可變 image tag 與 digest。 |
+| `03-cd-multistage-slots` | 部署 staging、核准 production、swap 或手動復原。 |
+| `03b-cd-blue-green-swap` | 在 swap 或 swap-back 期間持續探測 production。 |
+| `04-cd-canary-progressive` | 部署 canary、依序導流 10% 與 50%，或清除導流。 |
+| `04b-cd-feature-flags-ring` | 快照、修改、推進與還原 feature flags。 |
+| `04c-cd-ab-testing-experiment` | 產生穩定的實驗工作階段並檢視摘要。 |
+| `05-cd-aks-deploy` | 部署 image digest，或還原已記錄的 rollout revision。 |
+| `06-iac-terraform-bicep` | 驗證；可選 plan 與 Bicep what-if，絕不 apply。 |
+| `07-sec-devsecops` | 使用原生 Trivy 掃描相依套件及檔案。 |
+| `08-pkg-publish-artifacts` | 發布、選擇性升級並還原 pricing 套件。 |
+| `09-ci-test-bug-feedback` | 驗證真實失敗遙測、建立 Bug 並還原診斷設定。 |
+
+`01` 與 `02` 的 `version=auto` 會產生 `1.1.<該 Pipeline 的 BuildId>`。若 image 要對應
+先前選定的 `01` ZIP，請將 manifest 的 version 明確傳給 `02`；兩次 run 的 BuildId 不同。
+明確版本使用正規化 `major.minor.patch[-prerelease]`；數字識別碼不可有前導零，亦拒絕
+`+buildmetadata`，因為應用程式的 informational-version metadata 保留給 source SHA。
+數字組件須容納於有號 32-bit 整數；若組件大於 65534，numeric assembly/file version 為
+`0.0.0.0`，但 informational version 與 SHA 仍維持指定值。
+
+`02` 的 `docker` 模式若使用 self-hosted agent，需要已註冊的 `DOCKER_DAEMON=true`
+capability；`acrBuild` 使用 ACR Tasks，不需要本機 daemon 或 `az acr login`。依模式授予
+service connection ACR Tasks、push/pull 與 repository metadata 更新權限。原生 Trivy 必須能
+驗證及取得弱點資料庫；離線課堂應預先準備可用 binary 與資料庫／mirror，否則掃描會失敗而非
+略過。掃描成功後會鎖定並驗證 SHA tag 與 digest，禁止寫入／刪除。`acrBuild` 掃描失敗時，
+ACR 可能留下未驗證、未鎖定的 image；清除或重試前請先檢查。若其他人同時移動 tag，也可能留下
+需要人工檢查的鎖定參照。`07` 的原生檔案掃描同樣需要可用的 Trivy binary 與弱點資料庫。
+
+`03` 的 `production` Environment 核准與 branch-control checks 必須在 Azure DevOps UI
+設定，YAML 不會建立。`slot-rollback`、`blue-green`、`canary-rollback` 應不設保護，或以
+可立即復原的方式設定。執行 `03b` 前先將選定 candidate 放上 staging，並記錄完整 baseline
+與 candidate SHA；探測在所有 Environment checks 之後、同一個 swap job 內啟動。`04` 請指定
+這兩個 SHA 與選定的 CI candidate；失敗時自動清除導流，`action: rollback` 則手動清除。
+兩種路徑都會抽樣驗證只有 production 回應。`05` 在部署 digest 前須記錄現有 AKS deployment
+revision 與 baseline SHA；復原時使用該 revision，並在 `aksBaseUrl` 驗證 baseline。兩種動作
+皆需要 agent 上的 `kubectl`，部署還需要 `kustomize`。
+
+### 旗標與實驗復原
+
+執行 `04b` 前，請授予 service connection App Configuration 資料讀寫權限。先執行
+`snapshot` 並記錄 run ID；`feature-flags` artifact 屬營運設定，應妥善保護。快照只包含
+null-label 的 `BulkDiscountCalculator`、`ExpressCheckoutUI`、`DarkLaunchRecommendations`。
+`toggle-banner` 修改 `BulkDiscountCalculator`，`promote-ring` 設定 `ExpressCheckoutUI`
+的 Beta/50/100 targeting ring，`dark-launch` 修改 `DarkLaunchRecommendations`。執行
+`restore` 時，將 `snapshotRunId` 設為快照 run，並使用預設 `snapshotPath`；Pipeline 會將
+artifact 下載至該路徑。若使用自訂路徑，須自行確保檔案位於 agent 的指定位置。請保留獨占課堂
+時段：並行修改不會合併，部分還原失敗時須依快照人工復原。
+
+`04c` 執行前，先記錄 production 原有 app settings，再手動設定
+`CheckoutExperiment__Enabled=true` 與 `CheckoutExperiment__RunId` 為所選
+`experimentRunId`；確認 `/api/experiments/summary` 已啟用。Pipeline 建立 200–1000 個
+不同的 cookie 工作階段，並各驗證兩次指派。分流機率為 50/50，實際樣本不保證恰好各半。
+它會檢查 SHA、version 與 persona `alice` 的**已評估**旗標，不能證明所有旗標定義都未變。
+摘要依執行個體分開，且可能包含先前工作階段。資料擷取完成後，執行已發布的 `experiment-kql`
+artifact 或 `observability\kql-queries.kql` 中的 query 8；Pipeline 不會即時查詢 KQL。
+最後手動還原兩個 app settings 的原始值，包括原先不存在或設定為 slot-sticky 的狀態。
+
+### 失敗轉 Bug 的前置條件
+
+執行 `09` 前，先安裝 Azure CLI 的 `azure-devops`、`log-analytics` extensions；Pipeline
+停用動態 extension 安裝。授予 service connection 存取指定 web app 與 workspace 的權限，
+並授予專案 Build Service 在指定 Area Path 與 `Sprint 5` Iteration Path 建立 Bug 的權限。
+Production URL 必須屬於該 app，workspace 與 Application Insights resource ID 必須對應其
+真實遙測。在獨占時段中，helper 會記錄原診斷值與 sticky 狀態、啟用診斷、送出 1–10 次真實
+HTTP 500，並等待相同 W3C trace 的證據後才建立 Bug。擷取延遲或 sampling 可能導致明確逾時；
+沒有預期證據就不會建立 Bug。最後會還原並驗證原設定。若 agent 被強制終止，請檢查 app setting
+及其 slot-sticky 狀態，並依記錄人工還原；若建立動作回報錯誤，重試前先檢查 Boards，避免重複
+Bug。
+
+`08` 使用 project-scoped feed 驗證，並授予 job token 套件升級權限。Pipeline 推送至
+`@Local`、可選擇升級至 `@Release`，再由選定 view 執行隔離還原及 package-mode build；
+它**不會**部署應用程式。Promotion 無法撤回，既有套件版本也不會靜默取代；請使用新版本。
+
 ## 匯出乾淨班級 Repository
 
 ```powershell
@@ -203,6 +294,9 @@ M01–M08 完整現場操作步驟在匯出 repo 位於 `docs\demo-environment.z
 | `scripts\Invoke-DemoTraffic.ps1` | 持續顯示 slot/version/SHA 與零停機錯誤率 |
 | `scripts\Build-DeployPackage.ps1` | Restore、test、publish 並建立 App Service ZIP |
 | `scripts\Deploy-WebAppSlot.ps1` | 部署並語意化驗證 Production 或指定 slot |
+| `scripts\Manage-DemoFeatureFlags.ps1` | 快照、修改及還原三個支援的旗標 |
+| `scripts\Generate-AbExperimentTraffic.ps1` | 測試不同且穩定的 A/B 購物工作階段 |
+| `scripts\Invoke-DemoBugFeedback.ps1` | 將受控失敗關聯至真實證據與 Boards Bug |
 
 ## Infrastructure variants
 

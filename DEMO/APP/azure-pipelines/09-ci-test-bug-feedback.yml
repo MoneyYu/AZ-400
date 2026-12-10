@@ -1,0 +1,93 @@
+# This manual demo temporarily enables production diagnostics, sends bounded 500s,
+# queries real workspace evidence, creates a Bug, then restores the original setting.
+trigger: none
+pr: none
+
+parameters:
+  - name: azureServiceConnection
+    type: string
+    default: <azure-service-connection>
+  - name: resourceGroup
+    type: string
+    default: <resource-group>
+  - name: webAppName
+    type: string
+    default: <webapp-name>
+  - name: productionBaseUrl
+    type: string
+    default: <https://app.azurewebsites.net>
+  - name: organizationUrl
+    type: string
+    default: <azure-devops-organization-url>
+  - name: project
+    type: string
+    default: <ado-project>
+  - name: areaPath
+    type: string
+    default: <project\team-area>
+  - name: iterationPath
+    type: string
+    default: <project\Sprint 5>
+  - name: workspaceId
+    type: string
+    default: <log-analytics-workspace-guid>
+  - name: appInsightsResourceId
+    type: string
+    default: <application-insights-resource-id>
+  - name: faultCount
+    type: number
+    default: 3
+  - name: agentPool
+    type: string
+    default: AZ400-SelfHosted-Sandbox
+
+pool:
+  ${{ if eq(parameters.agentPool, 'Hosted') }}:
+    vmImage: ubuntu-latest
+  ${{ else }}:
+    name: ${{ parameters.agentPool }}
+    demands:
+      - Agent.OS -equals Linux
+
+stages:
+  - stage: TestBugFeedback
+    displayName: Test failure to Boards Bug
+    jobs:
+      - job: CreateEvidenceBackedBug
+        displayName: Simulate, verify, create, restore
+        timeoutInMinutes: 20
+        steps:
+          - checkout: self
+          - pwsh: |
+              if ([string]::IsNullOrWhiteSpace($env:SERVICE_CONNECTION) -or $env:SERVICE_CONNECTION -match '[<>]') {
+                throw 'Choose an Azure service connection before running this demo.'
+              }
+            displayName: Validate service connection
+            env:
+              SERVICE_CONNECTION: ${{ parameters.azureServiceConnection }}
+          - task: AzureCLI@2
+            displayName: Run evidence-backed feedback
+            env:
+              RESOURCE_GROUP: ${{ parameters.resourceGroup }}
+              WEB_APP_NAME: ${{ parameters.webAppName }}
+              PRODUCTION_BASE_URL: ${{ parameters.productionBaseUrl }}
+              ORGANIZATION_URL: ${{ parameters.organizationUrl }}
+              PROJECT_NAME: ${{ parameters.project }}
+              AREA_PATH: ${{ parameters.areaPath }}
+              ITERATION_PATH: ${{ parameters.iterationPath }}
+              WORKSPACE_ID: ${{ parameters.workspaceId }}
+              INSIGHTS_RESOURCE_ID: ${{ parameters.appInsightsResourceId }}
+              FAULT_COUNT: ${{ parameters.faultCount }}
+              AZURE_DEVOPS_EXT_PAT: $(System.AccessToken)
+              AZURE_EXTENSION_USE_DYNAMIC_INSTALL: 'no'
+            inputs:
+              azureSubscription: ${{ parameters.azureServiceConnection }}
+              scriptType: pscore
+              scriptLocation: inlineScript
+              inlineScript: |
+                $ErrorActionPreference = 'Stop'
+                ./scripts/Invoke-DemoBugFeedback.ps1 -ResourceGroup $env:RESOURCE_GROUP -AppName $env:WEB_APP_NAME `
+                  -ProductionBaseUrl $env:PRODUCTION_BASE_URL -OrganizationUrl $env:ORGANIZATION_URL `
+                  -Project $env:PROJECT_NAME -AreaPath $env:AREA_PATH -IterationPath $env:ITERATION_PATH `
+                  -WorkspaceId $env:WORKSPACE_ID -AppInsightsResourceId $env:INSIGHTS_RESOURCE_ID `
+                  -FaultCount ([int]$env:FAULT_COUNT)

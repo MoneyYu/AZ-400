@@ -16,7 +16,6 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory = $true)]
-    [ValidatePattern('^\d+\.\d+\.\d+([\-+][0-9A-Za-z\.-]+)?$')]
     [string]$Version,
 
     [string]$CommitSha,
@@ -35,10 +34,23 @@ param(
     # Directory of .nupkg files, or an HTTP(S) feed URL. Defaults to dist\nupkg.
     [string]$PricingFeed,
 
+    # CI can supply its cleaned artifact-staging directory to avoid publishing old results.
+    [string]$TestResultsDirectory,
+
     [switch]$SkipTests
 )
 
 $ErrorActionPreference = 'Stop'
+
+$versionInfo = & (Join-Path $PSScriptRoot 'Resolve-DemoVersion.ps1') -Version $Version
+$Version = $versionInfo.Version
+if ($UseNuGetPricingPackage) {
+    if ([string]::IsNullOrWhiteSpace($PricingPackageVersion)) {
+        throw "-PricingPackageVersion is required with -UseNuGetPricingPackage."
+    }
+    $pricingVersionInfo = & (Join-Path $PSScriptRoot 'Resolve-DemoVersion.ps1') -Version $PricingPackageVersion
+    $PricingPackageVersion = $pricingVersionInfo.Version
+}
 
 $appRoot = [System.IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
 $solution = Join-Path $appRoot 'Northwind.OrderOps.sln'
@@ -46,7 +58,11 @@ $webProject = Join-Path $appRoot 'src\Northwind.OrderOps.Web\Northwind.OrderOps.
 $pricingProject = Join-Path $appRoot 'src\Northwind.Pricing\Northwind.Pricing.csproj'
 $dist = Join-Path $appRoot 'dist'
 $publishDir = Join-Path $dist 'publish'
-$testDir = Join-Path $dist 'test-results'
+$testDir = if ([string]::IsNullOrWhiteSpace($TestResultsDirectory)) {
+    Join-Path $dist 'test-results'
+} else {
+    [IO.Path]::GetFullPath($TestResultsDirectory)
+}
 $zipPath = Join-Path $dist ("northwind-orderops-{0}.zip" -f $Version)
 
 if (-not (Test-Path -LiteralPath $solution)) {
@@ -55,10 +71,6 @@ if (-not (Test-Path -LiteralPath $solution)) {
 if (-not (Test-Path -LiteralPath $webProject)) {
     throw "Web project not found: $webProject"
 }
-if ($UseNuGetPricingPackage -and [string]::IsNullOrWhiteSpace($PricingPackageVersion)) {
-    throw "-PricingPackageVersion is required with -UseNuGetPricingPackage."
-}
-
 if ([string]::IsNullOrWhiteSpace($CommitSha)) {
     $CommitSha = 'local'
     Push-Location $appRoot
@@ -122,6 +134,9 @@ try {
 
     # -c is valid for pack/test/publish, not restore. --configfile is restore-only.
     $msbuild = @("-p:Version=$Version", "-p:SourceRevisionId=$CommitSha")
+    if ($versionInfo.RequiresAssemblyVersionOverride) {
+        $msbuild += @('-p:AssemblyVersion=0.0.0.0', '-p:FileVersion=0.0.0.0')
+    }
     if ($env:CI -or $env:TF_BUILD -or $env:GITHUB_ACTIONS) {
         $msbuild += '-p:ContinuousIntegrationBuild=true'
     }
@@ -159,7 +174,11 @@ try {
                 if (-not (Test-Path -LiteralPath $pricingProject)) {
                     throw "Pricing project not found: $pricingProject"
                 }
-                Invoke-DotNet -ArgumentList (@('pack', $pricingProject, '-o', $feed, '--nologo') + $config + $msbuild + @("-p:PackageId=Northwind.Pricing", "-p:Version=$PricingPackageVersion")) -Failure 'Failed to pack Northwind.Pricing'
+                $pricingMsbuild = @("-p:PackageId=Northwind.Pricing", "-p:Version=$PricingPackageVersion")
+                if ($pricingVersionInfo.RequiresAssemblyVersionOverride -and -not $versionInfo.RequiresAssemblyVersionOverride) {
+                    $pricingMsbuild += @('-p:AssemblyVersion=0.0.0.0', '-p:FileVersion=0.0.0.0')
+                }
+                Invoke-DotNet -ArgumentList (@('pack', $pricingProject, '-o', $feed, '--nologo') + $config + $msbuild + $pricingMsbuild) -Failure 'Failed to pack Northwind.Pricing'
             }
         }
 
@@ -208,7 +227,7 @@ $credential
         Invoke-DotNet -ArgumentList (@(
                 'test', $solution, '--nologo', '--no-restore',
                 '--results-directory', $testDir,
-                '--logger', 'trx;LogFileName=northwind.trx',
+                '--logger', 'trx',
                 '--collect:XPlat Code Coverage'
             ) + $config + $msbuild + $packageProps) -Failure 'Tests failed'
     }
@@ -226,7 +245,7 @@ $credential
         throw "Package was not created: $zipPath"
     }
     if ($UseNuGetPricingPackage -and $isRemote) {
-        $installedPackageRoot = Join-Path $env:NUGET_PACKAGES "northwind.pricing\$PricingPackageVersion"
+        $installedPackageRoot = Join-Path $env:NUGET_PACKAGES "northwind.pricing\$($PricingPackageVersion.ToLowerInvariant())"
         if (-not (Test-Path -LiteralPath $installedPackageRoot -PathType Container)) {
             throw "Package mode completed, but '$installedPackageRoot' was not populated from the selected feed."
         }

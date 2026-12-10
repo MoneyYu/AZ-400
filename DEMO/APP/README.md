@@ -165,6 +165,106 @@ The feed URL and authentication come from a class-specific NuGet config generate
 The outputs are written to `dist\` with the publish directory at the ZIP root so Linux App Service
 can deploy them with Run From Package.
 
+## Azure Pipelines classroom walkthrough
+
+These paths are relative to the exported class-repository root. Register the YAML files under
+`azure-pipelines\` as Azure Pipelines; name `01-ci-build-test.yml` **`01-ci-build-test`** exactly.
+Authorize the `ciBuild` pipeline resource for the CD pipelines. Select a successful `01` run in
+the resource picker: its `drop` contains one ZIP and a manifest with version, full source SHA, and
+ZIP SHA-256. `03`, `03b`, and `04` validate that selected artifact; they do not rebuild it.
+
+All Linux pipelines default to `AZ400-SelfHosted-Sandbox` with an `Agent.OS=Linux` demand.
+`agentPool: Hosted` explicitly selects `ubuntu-latest` and requires hosted parallelism.
+`01b` can instead select a Windows agent with `OS_CARRIER=WindowsSandbox`. It displays only an
+allowlist of registered capabilities; the job identity needs agent-pool View permission to read
+them. If that lookup is denied, it reports the limitation and the scheduler's matched demands.
+Prepare .NET 10, PowerShell 7, Azure CLI and the required network/RBAC access on the selected agent.
+
+| Pipeline | Classroom action |
+| --- | --- |
+| `01-ci-build-test` | Build/test once and publish the versioned ZIP and manifest. |
+| `01b-ci-selfhosted-agent-demo` | Inspect Linux or WindowsSandbox routing and run tests. |
+| `02-ci-container-acr` | Build, scan and record an immutable image tag and digest. |
+| `03-cd-multistage-slots` | Deploy staging, approve production, swap or manually roll back. |
+| `03b-cd-blue-green-swap` | Probe production during a swap or swap-back. |
+| `04-cd-canary-progressive` | Deploy canary, route 10% then 50%, or clear routing. |
+| `04b-cd-feature-flags-ring` | Snapshot, change, promote and restore feature flags. |
+| `04c-cd-ab-testing-experiment` | Generate stable experiment sessions and inspect the summary. |
+| `05-cd-aks-deploy` | Deploy an image digest or restore a recorded rollout revision. |
+| `06-iac-terraform-bicep` | Validate; optionally plan and run Bicep what-if, never apply. |
+| `07-sec-devsecops` | Scan dependencies and files with native Trivy. |
+| `08-pkg-publish-artifacts` | Publish, optionally promote, and restore the pricing package. |
+| `09-ci-test-bug-feedback` | Verify real failure telemetry, create a Bug and restore diagnostics. |
+
+`01` and `02` accept `version=auto`, producing `1.1.<that pipeline's BuildId>`. To make an image
+match a previously selected `01` ZIP, pass its manifest version explicitly to `02`: the two runs
+have different BuildIds. Explicit versions use normalized `major.minor.patch[-prerelease]`;
+leading-zero numeric identifiers and `+buildmetadata` are rejected because the application uses
+informational-version metadata for the source SHA. Numeric components must fit a signed 32-bit
+integer. If a component exceeds 65534, the numeric assembly/file version is `0.0.0.0` while the
+requested informational version and SHA remain intact.
+
+For `02`, `docker` on a self-hosted agent requires the registered `DOCKER_DAEMON=true` capability;
+`acrBuild` uses ACR Tasks without a local daemon or `az acr login`. Grant the service connection
+ACR Tasks, push/pull and repository metadata-update permissions as applicable. Native Trivy must
+be able to authenticate and obtain its vulnerability database; preinstall a usable binary and
+database/mirror for an offline class. Otherwise scanning fails rather than being skipped. After a
+successful scan the pipeline locks and verifies both the SHA tag and digest against writes/deletes.
+An `acrBuild` scan failure can leave an unverified, unlocked image in ACR: inspect it before cleanup
+or retry. A competing tag change can leave a locked reference needing manual inspection. The
+native filesystem scan in `07` also needs an available Trivy binary and vulnerability database.
+
+For `03`, configure approval and branch-control checks on the `production` Environment in the
+Azure DevOps UI; YAML does not create them. Keep `slot-rollback`, `blue-green`, and
+`canary-rollback` unprotected or otherwise suitable for immediate recovery. Before `03b`, place the
+selected candidate on staging and record the full baseline and candidate SHAs; the probe starts
+inside the swap job after any Environment checks. For `04`, provide those SHAs and select the CI
+candidate; failures automatically clear routing, while `action: rollback` clears it manually.
+Both paths verify sampled production-only responses. For `05`, record the existing AKS deployment
+revision and baseline SHA before deploying the digest; rollback uses that revision and verifies
+the baseline at `aksBaseUrl`. The agent needs `kubectl` for both actions and `kustomize` for deploy.
+
+### Flag and experiment recovery
+
+For `04b`, grant the service connection App Configuration data read/write access. Run `snapshot`
+first and record its run ID; protect the `feature-flags` artifact as operational configuration.
+The snapshot contains only the null-label `BulkDiscountCalculator`, `ExpressCheckoutUI`, and
+`DarkLaunchRecommendations` keys. `toggle-banner` changes `BulkDiscountCalculator`, `promote-ring`
+sets the `ExpressCheckoutUI` Beta/50/100 targeting ring, and `dark-launch` changes
+`DarkLaunchRecommendations`. Run `restore` with `snapshotRunId` set to the snapshot run and the
+default `snapshotPath`; the artifact is downloaded to that path. If using a custom path, arrange
+the file at exactly that path on the agent. Use an exclusive classroom window: concurrent edits
+are not merged, and a partial restore requires manual recovery from the snapshot.
+
+For `04c`, record the previous production app settings, then manually set
+`CheckoutExperiment__Enabled=true` and `CheckoutExperiment__RunId` to the chosen
+`experimentRunId`; confirm `/api/experiments/summary` is enabled before the run. The pipeline
+creates 200–1000 distinct cookie-backed sessions and checks each assignment twice. Allocation is
+50/50 probabilistically, not an exact sample quota. It checks the SHA, version, and **evaluated**
+flags for persona `alice`; this does not prove all flag definitions stayed unchanged. The summary
+is per instance and can include earlier sessions. After ingestion, run query 8 in the published
+`experiment-kql` artifact or `observability\kql-queries.kql`; the pipeline does not query live KQL.
+Restore the two original app settings manually, including whether each was absent or slot-sticky.
+
+### Failure-to-Bug prerequisites
+
+For `09`, preinstall the Azure CLI `azure-devops` and `log-analytics` extensions; dynamic extension
+installation is disabled. Grant the service connection access to the named web app and workspace,
+and grant the project Build Service permission to create Bugs in the supplied Area Path and
+`Sprint 5` Iteration Path. The production URL must belong to that app, and the workspace and
+Application Insights resource ID must describe its real telemetry. In an exclusive window, the
+helper records the prior diagnostics value and sticky status, enables it, sends 1–10 real HTTP 500s,
+then waits for matching W3C trace evidence before creating a Bug. Delayed ingestion or sampling can
+cause an explicit timeout; no Bug is created without the expected evidence. Finally it restores and
+verifies the original setting. If the agent is forcibly terminated, inspect the app setting and its
+slot-sticky status and restore the recorded state manually; if creation returned an error, check
+Boards before retrying to avoid duplicate Bugs.
+
+For `08`, authenticate to the project-scoped feed and grant the job token package promotion access.
+The pipeline pushes to `@Local`, optionally promotes to `@Release`, then verifies an isolated
+restore from the selected view and a package-mode build; it does **not** deploy an app. Promotion
+cannot be reversed, and an existing package version is not silently replaced—use a new version.
+
 ## Export a clean class repository
 
 ```powershell
@@ -215,6 +315,9 @@ live walkthrough.
 | `scripts\Invoke-DemoTraffic.ps1` | Continuously report response slot/version/SHA and zero-downtime error rate |
 | `scripts\Build-DeployPackage.ps1` | Restore/test/publish/create App Service ZIP |
 | `scripts\Deploy-WebAppSlot.ps1` | Deploy and semantically verify production or a named slot |
+| `scripts\Manage-DemoFeatureFlags.ps1` | Snapshot, change and restore the three supported flags |
+| `scripts\Generate-AbExperimentTraffic.ps1` | Exercise distinct, stable A/B shopper sessions |
+| `scripts\Invoke-DemoBugFeedback.ps1` | Correlate controlled failures to live evidence and a Boards Bug |
 
 ## Infrastructure variants
 

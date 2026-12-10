@@ -1,24 +1,39 @@
-# M02：建映像、Trivy 展示、推 ACR。映像 tag 只用 commit SHA，不用 latest。
-# Run pipeline 時填入佔位符。不要把真實 registry 或 service connection 提交回公開 repo。
+# Manual image build. The SHA tag and resulting digest are recorded together.
 trigger: none
 pr: none
 
-pool:
-  vmImage: ubuntu-latest
-
 parameters:
   - name: azureServiceConnection
-    displayName: Azure service connection
     type: string
     default: <azure-service-connection>
   - name: acrName
-    displayName: ACR name
     type: string
     default: <acr-name>
   - name: acrLoginServer
-    displayName: ACR login server
     type: string
     default: <acr-login-server>
+  - name: version
+    type: string
+    default: auto
+  - name: buildMode
+    type: string
+    default: acrBuild
+    values:
+      - docker
+      - acrBuild
+  - name: agentPool
+    type: string
+    default: AZ400-SelfHosted-Sandbox
+
+pool:
+  ${{ if eq(parameters.agentPool, 'Hosted') }}:
+    vmImage: ubuntu-latest
+  ${{ else }}:
+    name: ${{ parameters.agentPool }}
+    demands:
+      - Agent.OS -equals Linux
+      - ${{ if eq(parameters.buildMode, 'docker') }}:
+        - DOCKER_DAEMON -equals true
 
 variables:
   imageRepository: northwind-orderops
@@ -30,35 +45,155 @@ stages:
       - job: Image
         steps:
           - task: PowerShell@2
-            displayName: Reject unsubstituted placeholders
+            displayName: Validate image inputs
+            env:
+              SERVICE_CONNECTION: ${{ parameters.azureServiceConnection }}
+              ACR_NAME: ${{ parameters.acrName }}
+              ACR_SERVER: ${{ parameters.acrLoginServer }}
+              APP_VERSION: ${{ parameters.version }}
             inputs:
               pwsh: true
               targetType: inline
               script: |
-                if ('${{ parameters.acrName }}' -like '<*' -or '${{ parameters.acrLoginServer }}' -like '<*') {
-                  throw "Replace acrName and acrLoginServer in the Run dialog. Do not commit real names."
+                $ErrorActionPreference = 'Stop'
+                foreach ($value in @($env:SERVICE_CONNECTION, $env:ACR_NAME, $env:ACR_SERVER)) {
+                  if ([string]::IsNullOrWhiteSpace($value) -or $value -match '[<>]') {
+                    throw 'Supply a service connection, ACR name and login server in Run pipeline.'
+                  }
                 }
+                if ($env:BUILD_SOURCEVERSION -notmatch '^[0-9a-fA-F]{40}$') { throw 'A full source SHA is required.' }
+                $versionInfo = ./scripts/Resolve-DemoVersion.ps1 -Version $env:APP_VERSION -BuildId $env:BUILD_BUILDID
+                $revisionArgument = $env:BUILD_SOURCEVERSION
+                if ($versionInfo.RequiresAssemblyVersionOverride) {
+                  # The Dockerfile forwards this as one MSBuild property argument; preserve Version and SHA.
+                  $revisionArgument += ';AssemblyVersion=0.0.0.0;FileVersion=0.0.0.0'
+                }
+                Write-Host "##vso[task.setvariable variable=AppVersion]$($versionInfo.Version)"
+                Write-Host "##vso[task.setvariable variable=SourceRevisionArgument]$revisionArgument"
+                Write-Host "Image version=$($versionInfo.Version) source SHA=$env:BUILD_SOURCEVERSION"
 
-          - script: |
-              docker build \
-                --file src/Northwind.OrderOps.Web/Dockerfile \
-                --tag ${{ parameters.acrLoginServer }}/$(imageRepository):$(Build.SourceVersion) \
-                --build-arg VERSION=1.0.0 \
-                --build-arg SOURCE_REVISION_ID=$(Build.SourceVersion) \
-                .
-            displayName: Docker build
+          - template: templates/install-trivy.yml
 
-          - script: docker run --rm -v /var/run/docker.sock:/var/run/docker.sock aquasec/trivy:0.58.1 image --severity HIGH,CRITICAL --exit-code 0 ${{ parameters.acrLoginServer }}/$(imageRepository):$(Build.SourceVersion)
-            displayName: Trivy image scan
+          - ${{ if eq(parameters.buildMode, 'docker') }}:
+              - task: PowerShell@2
+                displayName: Build and scan local image
+                env:
+                  ACR_SERVER: ${{ parameters.acrLoginServer }}
+                  APP_VERSION: $(AppVersion)
+                  SOURCE_REVISION_ARG: $(SourceRevisionArgument)
+                inputs:
+                  pwsh: true
+                  targetType: inline
+                  script: |
+                    $image = "$env:ACR_SERVER/$env:IMAGEREPOSITORY`:$env:BUILD_SOURCEVERSION"
+                    docker build --file src/Northwind.OrderOps.Web/Dockerfile --tag $image `
+                      --build-arg "VERSION=$env:APP_VERSION" --build-arg "SOURCE_REVISION_ID=$env:SOURCE_REVISION_ARG" .
+                    if ($LASTEXITCODE -ne 0) { throw 'Docker build failed.' }
+                    trivy image --image-src docker --severity HIGH,CRITICAL --exit-code 1 $image
+                    if ($LASTEXITCODE -ne 0) { throw 'Native Trivy image scan failed.' }
+              - task: AzureCLI@2
+                displayName: Push scanned SHA image
+                env:
+                  ACR_NAME: ${{ parameters.acrName }}
+                  ACR_SERVER: ${{ parameters.acrLoginServer }}
+                inputs:
+                  azureSubscription: ${{ parameters.azureServiceConnection }}
+                  scriptType: pscore
+                  scriptLocation: inlineScript
+                  inlineScript: |
+                    $ErrorActionPreference = 'Stop'
+                    $server = az acr show --name $env:ACR_NAME --query loginServer -o tsv
+                    if ($LASTEXITCODE -ne 0 -or -not $server -or $server.Trim() -ine $env:ACR_SERVER) { throw 'ACR name and login server do not match.' }
+                    $server = $server.Trim()
+                    $image = "$server/$env:IMAGEREPOSITORY`:$env:BUILD_SOURCEVERSION"
+                    $originalDockerConfig = $env:DOCKER_CONFIG
+                    $authDir = Join-Path $env:AGENT_TEMPDIRECTORY ("docker-auth-" + [guid]::NewGuid().ToString('N'))
+                    New-Item -ItemType Directory -Path $authDir | Out-Null
+                    try {
+                      chmod 700 $authDir
+                      if ($LASTEXITCODE -ne 0) { throw 'Could not protect Docker credential directory.' }
+                      $env:DOCKER_CONFIG = $authDir
+                      az acr login --name $env:ACR_NAME
+                      if ($LASTEXITCODE -ne 0) { throw 'ACR login failed; grant registry push permissions.' }
+                      $pushOutput = @(docker push $image)
+                      $pushExit = $LASTEXITCODE
+                      $pushOutput | ForEach-Object { Write-Host $_ }
+                      if ($pushExit -ne 0) { throw 'Docker push failed.' }
+                      $digests = @($pushOutput | ForEach-Object {
+                        if ($_ -match '\bdigest:\s*(sha256:[0-9a-f]{64})') { $Matches[1] }
+                      } | Select-Object -Unique)
+                      if ($digests.Count -ne 1) { throw 'Docker push did not report one manifest digest.' }
+                      $digest = $digests[0]
+                      ./scripts/Lock-AcrImage.ps1 -RegistryName $env:ACR_NAME -Repository $env:IMAGEREPOSITORY `
+                        -SourceSha $env:BUILD_SOURCEVERSION -ExpectedDigest $digest
+                      Write-Host "Source=$env:BUILD_SOURCEVERSION Image=$image Digest=$server/$env:IMAGEREPOSITORY@$digest"
+                    }
+                    finally {
+                      $env:DOCKER_CONFIG = $originalDockerConfig
+                      Remove-Item -LiteralPath $authDir -Recurse -Force -ErrorAction SilentlyContinue
+                    }
 
-          - task: AzureCLI@2
-            displayName: Push SHA tag to ACR
-            inputs:
-              azureSubscription: ${{ parameters.azureServiceConnection }}
-              scriptType: pscore
-              scriptLocation: inlineScript
-              inlineScript: |
-                az acr login --name '${{ parameters.acrName }}'
-                if ($LASTEXITCODE -ne 0) { throw "az acr login failed. Grant AcrPush to the service connection." }
-                docker push '${{ parameters.acrLoginServer }}/$(imageRepository):$(Build.SourceVersion)'
-                if ($LASTEXITCODE -ne 0) { throw "docker push failed." }
+          - ${{ if eq(parameters.buildMode, 'acrBuild') }}:
+              - task: AzureCLI@2
+                displayName: ACR Task build and remote scan
+                env:
+                  ACR_NAME: ${{ parameters.acrName }}
+                  ACR_SERVER: ${{ parameters.acrLoginServer }}
+                  APP_VERSION: $(AppVersion)
+                  SOURCE_REVISION_ARG: $(SourceRevisionArgument)
+                inputs:
+                  azureSubscription: ${{ parameters.azureServiceConnection }}
+                  scriptType: pscore
+                  scriptLocation: inlineScript
+                  inlineScript: |
+                    $ErrorActionPreference = 'Stop'
+                    $server = az acr show --name $env:ACR_NAME --query loginServer -o tsv
+                    if ($LASTEXITCODE -ne 0 -or -not $server -or $server.Trim() -ine $env:ACR_SERVER) { throw 'ACR name and login server do not match.' }
+                    $server = $server.Trim()
+                    $tag = "$env:IMAGEREPOSITORY`:$env:BUILD_SOURCEVERSION"
+                    $runJson = az acr build --registry $env:ACR_NAME --image $tag --file src/Northwind.OrderOps.Web/Dockerfile `
+                      --build-arg "VERSION=$env:APP_VERSION" --build-arg "SOURCE_REVISION_ID=$env:SOURCE_REVISION_ARG" `
+                      --no-logs --only-show-errors --output json .
+                    if ($LASTEXITCODE -ne 0 -or -not $runJson) { throw 'ACR Tasks build failed; verify the service connection can queue ACR Tasks.' }
+                    $run = ($runJson -join "`n") | ConvertFrom-Json
+                    $images = @($run.outputImages | Where-Object {
+                      $_.registry -ieq $server -and $_.repository -ceq $env:IMAGEREPOSITORY -and $_.tag -ceq $env:BUILD_SOURCEVERSION
+                    })
+                    if ($run.status -ne 'Succeeded' -or $images.Count -ne 1 -or $images[0].digest -notmatch '^sha256:[0-9a-f]{64}$') {
+                      throw 'The ACR Task did not return one successful image digest for this source SHA.'
+                    }
+                    $digest = $images[0].digest
+                    $reference = "$server/$env:IMAGEREPOSITORY@$digest"
+                    Write-Host "ACR Task run $($run.runId) completed; scanning its exact output digest."
+                    # Exchange the Azure identity for a short-lived registry token without Docker or az acr login.
+                    $originalDockerConfig = $env:DOCKER_CONFIG
+                    $env:DOCKER_CONFIG = Join-Path $env:AGENT_TEMPDIRECTORY ("trivy-auth-" + [guid]::NewGuid().ToString('N'))
+                    New-Item -ItemType Directory -Path $env:DOCKER_CONFIG | Out-Null
+                    try {
+                      chmod 700 $env:DOCKER_CONFIG
+                      if ($LASTEXITCODE -ne 0) { throw 'Could not protect Trivy credential directory.' }
+                      $identity = az account get-access-token --resource https://management.azure.com/ -o json | ConvertFrom-Json
+                      if ($LASTEXITCODE -ne 0 -or -not $identity.accessToken -or -not $identity.tenant) {
+                        throw 'Could not obtain an Azure access token.'
+                      }
+                      $registryToken = Invoke-RestMethod -Method Post -Uri "https://$server/oauth2/exchange" `
+                        -ContentType 'application/x-www-form-urlencoded' -Body @{
+                          grant_type = 'access_token'; service = $server
+                          tenant = $identity.tenant; access_token = $identity.accessToken
+                        }
+                      if (-not $registryToken.refresh_token) { throw 'ACR did not return a registry token.' }
+                      $registryToken.refresh_token | trivy registry login --username 00000000-0000-0000-0000-000000000000 --password-stdin $server
+                      if ($LASTEXITCODE -ne 0) { throw 'Trivy registry authentication failed.' }
+                      trivy image --image-src remote --severity HIGH,CRITICAL --exit-code 1 $reference
+                      if ($LASTEXITCODE -ne 0) { throw 'Native remote image scan failed.' }
+                      ./scripts/Lock-AcrImage.ps1 -RegistryName $env:ACR_NAME -Repository $env:IMAGEREPOSITORY `
+                        -SourceSha $env:BUILD_SOURCEVERSION -ExpectedDigest $digest
+                      Write-Host "Source=$env:BUILD_SOURCEVERSION Tag=$server/$tag Digest=$reference"
+                    }
+                    catch {
+                      throw 'Remote Trivy scan or immutable image verification failed; inspect the ACR Task and registry before retrying.'
+                    }
+                    finally {
+                      Remove-Item -LiteralPath $env:DOCKER_CONFIG -Recurse -Force -ErrorAction SilentlyContinue
+                      $env:DOCKER_CONFIG = $originalDockerConfig
+                    }

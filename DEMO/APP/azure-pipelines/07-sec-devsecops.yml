@@ -11,8 +11,18 @@ pr:
       - main
       - master
 
+parameters:
+  - name: agentPool
+    type: string
+    default: AZ400-SelfHosted-Sandbox
+
 pool:
-  vmImage: ubuntu-latest
+  ${{ if eq(parameters.agentPool, 'Hosted') }}:
+    vmImage: ubuntu-latest
+  ${{ else }}:
+    name: ${{ parameters.agentPool }}
+    demands:
+      - Agent.OS -equals Linux
 
 stages:
   - stage: Scan
@@ -35,6 +45,7 @@ stages:
                 dotnet restore Northwind.OrderOps.sln
                 if ($LASTEXITCODE -ne 0) { throw "dotnet restore failed." }
                 $report = dotnet list Northwind.OrderOps.sln package --vulnerable --include-transitive
+                if ($LASTEXITCODE -ne 0) { throw "NuGet vulnerability listing failed." }
                 $report | Write-Host
                 if ($report -match 'has the following vulnerable packages') {
                   throw "Vulnerable NuGet packages found."
@@ -75,7 +86,9 @@ stages:
                 }
                 Write-Host "Checked $checked package license expression(s) from nuspec files."
 
-          - script: docker run --rm -v "$(Build.SourcesDirectory):/src" aquasec/trivy:0.58.1 fs /src --severity HIGH,CRITICAL --exit-code 1 --scanners vuln,misconfig,license
+          # The native fallback is pinned to 0.58.1; no container daemon or socket is needed.
+          - template: templates/install-trivy.yml
+          - script: trivy fs "$(Build.SourcesDirectory)" --severity HIGH,CRITICAL --exit-code 1 --scanners vuln,misconfig,license
             displayName: Trivy filesystem scan
 
           # 選用：組織已安裝 GitHub Advanced Security for Azure DevOps 或
