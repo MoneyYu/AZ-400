@@ -61,12 +61,19 @@ public class AzuriteStorageTests
 
         var dashboard = await client.PageAsync("/");
         var catalog = await client.PageAsync("/catalog");
+        var lastCatalog = await client.PageAsync("/catalog?page=5");
         using var ready = await client.GetAsync("/health/ready");
         var report = JsonDocument.Parse(await ready.Content.ReadAsStringAsync()).RootElement;
 
         Assert.Equal(orders.Length.ToString(), dashboard.TextOf("[data-kpi=orders]"));
         Assert.Equal($"{open} open", dashboard.TextOf("[data-kpi=orders] + .kpi__note"));
-        Assert.Equal(Seed("seed-catalog.json").Length, catalog.QuerySelectorAll("ul[data-product-grid] li.product").Length);
+        var parts = Seed("seed-catalog.json")
+            .OrderBy(part => Text(part, "category"), StringComparer.OrdinalIgnoreCase)
+            .ThenBy(part => Text(part, "name"), StringComparer.OrdinalIgnoreCase)
+            .Select(part => Text(part, "sku"))
+            .ToArray();
+        Assert.Equal(parts.Take(24), catalog.QuerySelectorAll("ul[data-product-grid] li.product").Select(item => item.GetAttribute("data-sku")));
+        Assert.Equal(parts.Skip(96), lastCatalog.QuerySelectorAll("ul[data-product-grid] li.product").Select(item => item.GetAttribute("data-sku")));
         Assert.Equal(HttpStatusCode.OK, ready.StatusCode);
         Assert.Equal("Healthy", report.GetProperty("status").GetString());
         var storage = report.GetProperty("checks").EnumerateArray().Single(check => check.GetProperty("name").GetString() == "storage");

@@ -24,7 +24,7 @@ public sealed record DashboardViewModel(
     int PersonaOrderCount);
 
 public sealed record CatalogIndexViewModel(
-    IReadOnlyList<CatalogItem> Items,
+    PagedResult<CatalogItem> Page,
     IReadOnlyList<string> Categories,
     string? Query,
     string? Category,
@@ -40,7 +40,7 @@ public sealed record CatalogDetailsViewModel(
     bool Express);
 
 public sealed record OrdersIndexViewModel(
-    IReadOnlyList<Order> Orders,
+    PagedResult<Order> Page,
     string? Status,
     string? Customer,
     bool MineOnly,
@@ -132,7 +132,9 @@ public sealed record OrderFormViewModel(
     IReadOnlyList<AttachmentInfo> Attachments,
     bool Express,
     IReadOnlyDictionary<string, string[]> Errors,
-    string? PrefilledFrom = null)
+    string? PrefilledFrom = null,
+    string? PreviewVariant = null,
+    string? ExperimentRunId = null)
 {
     public bool HasErrors => Errors.Count > 0;
 
@@ -143,7 +145,7 @@ public sealed record OrderFormViewModel(
     public IEnumerable<string> AllErrors => Errors.Values.SelectMany(messages => messages);
 }
 
-public sealed record OrderReviewViewModel(OrderFormModel Form, OrderQuote Quote, string? AttachmentName);
+public sealed record OrderReviewViewModel(OrderFormModel Form, OrderQuote Quote, string? AttachmentName, string? PreviewVariant, string? ExperimentRunId);
 
 public sealed record AttachmentsViewModel(
     IReadOnlyList<AttachmentInfo> Items,
@@ -152,7 +154,7 @@ public sealed record AttachmentsViewModel(
 
 public sealed record AttachmentPreviewViewModel(AttachmentInfo Info, IReadOnlyList<Order> LinkedOrders, bool JustUploaded);
 
-public sealed record FlagsViewModel(IReadOnlyList<FlagRow> Rows, FeatureStates Current);
+public sealed record FlagsViewModel(IReadOnlyList<FlagRow> Rows, FeatureStates Current, CheckoutExperimentReport Experiment);
 
 public sealed record KeyVaultViewModel(KeyVaultStatus Status, bool AppConfigurationConnected, string? SiteBanner);
 

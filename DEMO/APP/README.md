@@ -77,6 +77,48 @@ to show the pricing change. Use the Demo Persona switcher to show the 50% target
 `DarkLaunchRecommendations` records recommendation work and metrics without changing the visible
 checkout page.
 
+## Pagination and checkout experiment
+
+The catalog and order-book pages show 24 and 25 matches per page, respectively. Their `page` and
+`pageSize` query parameters preserve the active filters; the maximum sizes are 96 and 100. The
+corresponding `/api/catalog` and `/api/orders` endpoints stay unpaged when `page` is omitted.
+`/api/orders?take=2` still returns two orders with `X-Total-Count: 2`. With `page` present, `take`
+is ignored and `X-Page`, `X-Page-Size`, `X-Total-Pages`, and `X-Total-Count` describe the filtered
+result. An empty result has page 1 of 1.
+
+The checkout experiment is **off by default**; normal checkout then follows `ExpressCheckoutUI`
+exactly as in the flag demonstration. To enable a run locally, set these before starting the app:
+
+```powershell
+$env:CheckoutExperiment__Enabled = 'true'
+$env:CheckoutExperiment__RunId = 'q4-demo-01'
+dotnet run --project .\src\Northwind.OrderOps.Web\Northwind.OrderOps.Web.csproj
+```
+
+The app assigns each browser session to Classic or Express using a protected, random first-party
+session token and the run ID; this assignment is independent of the selected Demo Persona. Open
+`/Flags` or `/api/experiments/summary` to compare distinct impressions, conversions, conversion
+rate (a 0–1 fraction in the API), average order value, and available durations. Only the first
+successful order per session and run is counted. A direct order without a prior checkout-page
+impression is not attributed to the experiment.
+
+Use `/orders/new?variant=A` for a Classic trainer preview and `?variant=B` for Express. Preview
+traffic is excluded from experiment measurements, even through review and place, but submitting the
+form **does create a real demo order** and still emits the ordinary order/traffic metrics.
+The summary is in memory **per app instance**: it resets on restart and is not shared between
+instances or slots, so a conversion routed to a different instance may not be attributed.
+`startedAtUtc` is when that instance first observed the run, including through the summary page. The
+experiment metrics include a pseudonymous `session_id` and therefore create high-cardinality
+telemetry; use them for this classroom demonstration, not as a production identity or reporting
+store. See `observability\kql-queries.kql` for the slot and A/B comparisons.
+
+To return to flag-only behavior, stop the app, remove the two environment variables from that shell,
+and restart:
+
+```powershell
+Remove-Item Env:\CheckoutExperiment__Enabled, Env:\CheckoutExperiment__RunId
+```
+
 ## Demonstrate package consumption
 
 The default application uses a project reference:

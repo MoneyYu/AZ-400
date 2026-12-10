@@ -17,7 +17,7 @@
 
 <partial name="_FormErrors" model="Model" />
 
-<form method="post" asp-controller="Orders" asp-action="Review" class="order-form" data-order-form="classic">
+<form method="post" asp-controller="Orders" asp-action="Review" asp-route-variant="@Model.PreviewVariant" class="order-form" data-order-form="classic">
     <fieldset class="card">
         <legend>Customer and delivery</legend>
         <partial name="_CustomerFields" model="Model" />

@@ -52,6 +52,32 @@ public class ShippedSampleDataTests(ShippedData data) : IClassFixture<ShippedDat
     }
 
     [Fact]
+    public async Task The_first_and_last_catalog_and_order_pages_show_the_expected_seed_rows()
+    {
+        using var client = App.CreateAppClient();
+        var catalog = Seed("seed-catalog.json")
+            .OrderBy(part => Text(part, "category"), StringComparer.OrdinalIgnoreCase)
+            .ThenBy(part => Text(part, "name"), StringComparer.OrdinalIgnoreCase)
+            .Select(part => Text(part, "sku"))
+            .ToArray();
+        var orders = NewestFirst(Seed("seed-orders.json")).Select(order => Text(order, "id")).ToArray();
+        Assert.Equal(120, catalog.Length);
+        Assert.Equal(240, orders.Length);
+
+        var firstCatalog = await client.PageAsync("/catalog");
+        var lastCatalog = await client.PageAsync("/catalog?page=5");
+        var firstOrders = await client.PageAsync("/orders");
+        var lastOrders = await client.PageAsync("/orders?page=10");
+
+        Assert.Equal(catalog.Take(24), firstCatalog.QuerySelectorAll("[data-product-grid] [data-sku]").Select(row => row.GetAttribute("data-sku")));
+        Assert.Equal(catalog.Skip(96), lastCatalog.QuerySelectorAll("[data-product-grid] [data-sku]").Select(row => row.GetAttribute("data-sku")));
+        Assert.Equal(orders.Take(25), firstOrders.QuerySelectorAll("[data-orders-table] [data-order]").Select(row => row.GetAttribute("data-order")));
+        Assert.Equal(orders.Skip(225), lastOrders.QuerySelectorAll("[data-orders-table] [data-order]").Select(row => row.GetAttribute("data-order")));
+        Assert.Contains("5 of 5", lastCatalog.TextOf("[data-page-summary]"));
+        Assert.Contains("10 of 10", lastOrders.TextOf("[data-page-summary]"));
+    }
+
+    [Fact]
     public async Task A_reused_store_keeps_existing_orders_and_generated_seed_orders_consistent()
     {
         await using var factory = new OrderOpsFactory(new FactoryOptions { RealSampleData = true });
@@ -249,7 +275,15 @@ public class ShippedSampleDataTests(ShippedData data) : IClassFixture<ShippedDat
             (persona.CustomerName, Text(contact, "name"), Text(contact, "email"), Text(address, "line1"), Text(address, "city"), Text(address, "postalCode")),
             (fields["CustomerName"], fields["ContactName"], fields["ContactEmail"], fields["AddressLine1"], fields["City"], fields["PostalCode"]));
 
-        var mine = await client.PageAsync("/orders?mine=true");
-        Assert.Equal(theirs.Select(order => Text(order, "id")), mine.QuerySelectorAll("table[data-orders-table] tr[data-order]").Select(row => row.GetAttribute("data-order")!));
+        var displayed = new List<string>();
+        string? next = "/orders?mine=true";
+        while (next is not null)
+        {
+            var mine = await client.PageAsync(next);
+            displayed.AddRange(mine.QuerySelectorAll("table[data-orders-table] tr[data-order]").Select(row => row.GetAttribute("data-order")!));
+            next = mine.QuerySelector("[data-page-next]")?.GetAttribute("href");
+        }
+
+        Assert.Equal(theirs.Select(order => Text(order, "id")), displayed);
     }
 }

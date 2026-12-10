@@ -33,6 +33,7 @@ public static class OrderOpsServiceCollectionExtensions
 
         services.AddOptions<OrderOpsOptions>().BindConfiguration(OrderOpsOptions.SectionName);
         services.AddOptions<DiagnosticsOptions>().BindConfiguration(DiagnosticsOptions.SectionName);
+        services.AddOptions<CheckoutExperimentOptions>().BindConfiguration(CheckoutExperimentOptions.SectionName);
 
         services.AddSingleton(sp => OrderOpsSettings.From(sp.GetRequiredService<IConfiguration>()));
         services.AddSingleton(sp => BuildInfo.Create(sp.GetRequiredService<IConfiguration>(), sp.GetRequiredService<IHostEnvironment>().EnvironmentName));
@@ -93,11 +94,13 @@ public static class OrderOpsServiceCollectionExtensions
         services.AddSingleton<DiagnosticsSimulator>();
         services.AddSingleton<ISecretLookup, KeyVaultSecretLookup>();
         services.AddSingleton<KeyVaultProbe>();
+        services.AddSingleton<CheckoutExperimentSummary>();
 
         // These depend on the feature flags, which are evaluated per request (the persona), so they live per request too.
         services.AddScoped<FeatureGate>();
         services.AddScoped<OrderService>();
         services.AddScoped<RecommendationService>();
+        services.AddScoped<CheckoutExperiment>();
     }
 
     private static void AddFeatureFlags(IServiceCollection services)

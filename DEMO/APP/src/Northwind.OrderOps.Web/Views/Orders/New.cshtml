@@ -4,6 +4,15 @@
     ViewData["PersonaReturnPath"] = "/orders/new";
 }
 
+@if (Model.PreviewVariant is { } preview)
+{
+    <p class="note" data-experiment-preview>Trainer preview @preview: this checkout is not counted in the experiment.</p>
+}
+else if (Model.ExperimentRunId is { } runId)
+{
+    <p class="note" data-experiment-assignment>Checkout experiment @runId: @(Model.Express ? "Express" : "Classic"). Feature-flag targeting remains separate.</p>
+}
+
 @if (Model.Express)
 {
     <partial name="_ExpressForm" model="Model" />

@@ -75,6 +75,43 @@ dotnet run --project .\src\Northwind.OrderOps.Web\Northwind.OrderOps.Web.csproj
 
 `DarkLaunchRecommendations` 只記錄推薦工作與 metrics，不改變可見畫面。
 
+## 分頁與結帳實驗
+
+商品目錄與訂單頁分別預設每頁顯示 24、25 筆。`page`、`pageSize` 查詢參數會保留目前的
+篩選條件；單頁上限分別為 96、100。`/api/catalog` 和 `/api/orders` 未指定 `page` 時仍不分頁；
+`/api/orders?take=2` 仍回傳兩筆，且 `X-Total-Count: 2`。指定 `page` 後會忽略 `take`，
+並以 `X-Page`、`X-Page-Size`、`X-Total-Pages`、`X-Total-Count` 回報篩選後結果；空結果為
+第 1 頁，共 1 頁。
+
+結帳實驗**預設關閉**；一般結帳維持原有 `ExpressCheckoutUI` 旗標行為。若要在本機啟用，
+請先設定環境變數再啟動應用程式：
+
+```powershell
+$env:CheckoutExperiment__Enabled = 'true'
+$env:CheckoutExperiment__RunId = 'q4-demo-01'
+dotnet run --project .\src\Northwind.OrderOps.Web\Northwind.OrderOps.Web.csproj
+```
+
+應用程式以受保護的隨機第一方 session token 與 run ID，將每個瀏覽器工作階段分配至 Classic 或
+Express，與選取的 Demo Persona 無關。在 `/Flags` 或 `/api/experiments/summary` 可比較不重複
+工作階段的曝光、轉換、轉換率（API 為 0–1 小數）、平均訂單金額及可取得的耗時。每個工作階段
+在同一 run 只計入第一筆成功訂單；未先開啟結帳頁的直接訂單不歸因於實驗。
+
+講師可用 `/orders/new?variant=A` 預覽 Classic、用 `?variant=B` 預覽 Express。預覽從填寫、
+審核到送出都不計入實驗 measurements，但送出表單**仍會建立真實的 Demo 訂單**，也會記錄一般
+訂單與流量 metrics。
+摘要僅存於**各應用程式執行個體的記憶體**，重啟即重設，不會跨執行個體或 slot 共用；若轉換
+被導向另一執行個體，可能無法歸因。`startedAtUtc` 是該執行個體首次看到此 run（包含開啟摘要）
+的時間。實驗 metrics 包含假名化的 `session_id`，會產生高基數
+telemetry；只適合課堂示範，不應當作正式身分或報表儲存。Slot 與 A/B 比較查詢見
+`observability\kql-queries.kql`。
+
+若要恢復僅由旗標控制，請停止應用程式、移除該 shell 的兩個環境變數，然後重新啟動：
+
+```powershell
+Remove-Item Env:\CheckoutExperiment__Enabled, Env:\CheckoutExperiment__RunId
+```
+
 ## 示範套件消費
 
 預設使用 Project Reference：

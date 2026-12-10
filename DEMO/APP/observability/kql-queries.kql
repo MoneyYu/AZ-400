@@ -63,3 +63,61 @@ requests
     gitSha = coalesce(tostring(customDimensions.gitSha), substring(tostring(customDimensions.sha), 0, 7))
 | summarize requests = count(), failures = countif(success == false) by slot, version, gitSha
 | order by requests desc
+
+// 7. Canary versus production: compare traffic, errors and latency for each deployed build.
+requests
+| where timestamp > ago(1h)
+| extend
+    slot = coalesce(tostring(customDimensions.slot), tostring(customDimensions.SlotRole), "unknown"),
+    version = coalesce(tostring(customDimensions.version), "unknown"),
+    gitSha = coalesce(tostring(customDimensions.gitSha), substring(tostring(customDimensions.sha), 0, 7))
+| where slot in~ ("canary", "production")
+| summarize
+    requests = count(),
+    errors = countif(success == false or toint(resultCode) >= 500),
+    p50_ms = percentile(duration, 50),
+    p95_ms = percentile(duration, 95)
+  by bin(timestamp, 5m), slot, version, gitSha
+| extend errorRatePercent = iff(requests == 0, 0.0, 100.0 * todouble(errors) / requests)
+| order by timestamp desc, slot asc
+
+// 8. Checkout A/B by run and pseudonymous session. Change the run id for a new experiment.
+// The app emits one impression and at most one conversion per session per instance.
+// Metric dimensions must be exported; instance restarts/scale-out can duplicate session measurements.
+let targetExperimentRunId = "q4-demo-01";
+customMetrics
+| where timestamp > ago(24h)
+| where name in (
+    "orderops.experiment.impressions",
+    "orderops.experiment.conversions",
+    "orderops.experiment.order.value",
+    "orderops.experiment.checkout.duration")
+| extend
+    experimentRunId = coalesce(tostring(customDimensions.experiment_run_id), tostring(customDimensions.experimentRunId)),
+    variant = tostring(customDimensions.variant),
+    sessionId = coalesce(tostring(customDimensions.session_id), tostring(customDimensions.sessionId)),
+    slot = coalesce(tostring(customDimensions.slot), "unknown"),
+    version = coalesce(tostring(customDimensions.version), "unknown"),
+    gitSha = coalesce(tostring(customDimensions.gitSha), "unknown")
+| where experimentRunId == targetExperimentRunId and isnotempty(variant) and isnotempty(sessionId)
+| extend metricSum = coalesce(todouble(valueSum), todouble(value), 0.0), metricCount = coalesce(todouble(valueCount), 1.0)
+| summarize
+    impressionMeasurements = sumif(metricSum, name == "orderops.experiment.impressions"),
+    conversionMeasurements = sumif(metricSum, name == "orderops.experiment.conversions"),
+    orderValueUsd = sumif(metricSum, name == "orderops.experiment.order.value"),
+    checkoutDurationMs = sumif(metricSum, name == "orderops.experiment.checkout.duration"),
+    durationSamples = sumif(metricCount, name == "orderops.experiment.checkout.duration")
+  by experimentRunId, variant, sessionId, slot, version, gitSha
+| summarize
+    sessions = countif(impressionMeasurements > 0),
+    convertedSessions = countif(conversionMeasurements > 0),
+    orderValueUsd = sum(orderValueUsd),
+    checkoutDurationMs = sum(checkoutDurationMs),
+    durationSamples = sum(durationSamples)
+  by experimentRunId, variant, slot, version, gitSha
+| extend
+    conversionRatePercent = iff(sessions == 0, 0.0, 100.0 * todouble(convertedSessions) / sessions),
+    averageOrderValueUsd = iff(convertedSessions == 0, 0.0, orderValueUsd / convertedSessions),
+    averageCheckoutDurationMs = iff(durationSamples == 0, 0.0, checkoutDurationMs / durationSamples)
+| project experimentRunId, variant, slot, version, gitSha, sessions, convertedSessions, conversionRatePercent, orderValueUsd, averageOrderValueUsd, averageCheckoutDurationMs
+| order by experimentRunId asc, slot asc, variant asc

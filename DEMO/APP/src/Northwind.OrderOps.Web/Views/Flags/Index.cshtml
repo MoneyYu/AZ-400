@@ -103,6 +103,38 @@
     </div>
 </section>
 
+<section class="card" data-experiment-summary>
+    <h2>Checkout A/B experiment</h2>
+    <p>
+        <strong>@(Model.Experiment.Enabled ? "Active" : "Off")</strong> · Run <span class="mono">@Model.Experiment.RunId</span> ·
+        Summary since @Model.Experiment.StartedAtUtc.ToString("u", System.Globalization.CultureInfo.InvariantCulture)
+    </p>
+    <p class="muted small">One impression and at most one conversion per browser session and run. This instance's in-memory summary resets on restart; preview checkouts are excluded.</p>
+    <div class="table-wrap">
+        <table class="table">
+            <thead><tr><th scope="col">Variant</th><th scope="col" class="num">Sessions</th><th scope="col" class="num">Conversions</th><th scope="col" class="num">Conversion rate</th><th scope="col" class="num">Converted value</th><th scope="col" class="num">Average order value</th><th scope="col" class="num">Average checkout</th></tr></thead>
+            <tbody>
+                @foreach (var variant in Model.Experiment.Variants)
+                {
+                    <tr>
+                        <th scope="row">@variant.Variant</th>
+                        <td class="num">@variant.Impressions</td>
+                        <td class="num">@variant.Conversions</td>
+                        <td class="num">@variant.ConversionRate.ToString("P1", System.Globalization.CultureInfo.InvariantCulture)</td>
+                        <td class="num">@Display.Money(variant.TotalOrderValue)</td>
+                        <td class="num">@Display.Money(variant.AverageOrderValue)</td>
+                        <td class="num">@(variant.AverageCheckoutDurationMs is { } elapsed ? $"{(elapsed / 1000).ToString("0.0", System.Globalization.CultureInfo.InvariantCulture)} s" : "—")</td>
+                    </tr>
+                }
+            </tbody>
+        </table>
+    </div>
+    <p class="actions">
+        <a class="btn btn--small" href="/orders/new?variant=A">Preview A · Classic</a>
+        <a class="btn btn--small" href="/orders/new?variant=B">Preview B · Express</a>
+    </p>
+</section>
+
 <section class="card">
     <h2>How the 50% rollout works</h2>
     <ol class="plain-list">

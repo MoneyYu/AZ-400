@@ -13,8 +13,22 @@ public sealed class OrdersApiController(OrderService orders, FeatureGate feature
 {
     /// <summary>Newest orders first. Filters: <c>status</c>, <c>customer</c> (contains), <c>take</c>.</summary>
     [HttpGet]
-    public async Task<ActionResult<IReadOnlyList<Order>>> List([FromQuery] string? status, [FromQuery] string? customer, [FromQuery] int? take, CancellationToken cancellationToken)
+    public async Task<ActionResult<IReadOnlyList<Order>>> List(
+        [FromQuery] string? status,
+        [FromQuery] string? customer,
+        [FromQuery, ModelBinder(BinderType = typeof(PageAwareTakeBinder))] int? take,
+        [FromQuery] string? page,
+        [FromQuery] string? pageSize,
+        CancellationToken cancellationToken)
     {
+        if (Request.Query.ContainsKey("page"))
+        {
+            var filtered = await orders.ListAsync(status, customer, cancellationToken: cancellationToken);
+            var paged = PagedResult<Order>.Create(filtered, page, pageSize, 25, 100);
+            paged.WriteHeaders(Response.Headers);
+            return Ok(paged.Items);
+        }
+
         var result = await orders.ListAsync(status, customer, take is > 0 ? Math.Min(take.Value, 500) : null, cancellationToken);
         Response.Headers["X-Total-Count"] = result.Count.ToString(System.Globalization.CultureInfo.InvariantCulture);
         return Ok(result);

@@ -31,6 +31,10 @@ public sealed class OrderOpsMetrics
     private readonly Histogram<double> _shadowDuration;
     private readonly Counter<long> _faults;
     private readonly Counter<long> _uploads;
+    private readonly Counter<long> _experimentImpressions;
+    private readonly Counter<long> _experimentConversions;
+    private readonly Histogram<double> _experimentOrderValue;
+    private readonly Histogram<double> _experimentCheckoutDuration;
 
     public OrderOpsMetrics(IMeterFactory meterFactory, BuildInfo build)
     {
@@ -56,6 +60,10 @@ public sealed class OrderOpsMetrics
         _shadowDuration = meter.CreateHistogram<double>("orderops.recommendations.shadow.duration", "ms", "Time spent in one dark-launched recommendation run.");
         _faults = meter.CreateCounter<long>("orderops.faults.simulated", "{fault}", "Faults produced by POST /api/diagnostics/simulate.");
         _uploads = meter.CreateCounter<long>("orderops.attachments.uploaded", "{attachment}", "Attachments uploaded.");
+        _experimentImpressions = meter.CreateCounter<long>("orderops.experiment.impressions", "{session}", "Distinct checkout experiment sessions.");
+        _experimentConversions = meter.CreateCounter<long>("orderops.experiment.conversions", "{session}", "Experiment sessions with a successful checkout.");
+        _experimentOrderValue = meter.CreateHistogram<double>("orderops.experiment.order.value", "USD", "The first order value of each converted experiment session.");
+        _experimentCheckoutDuration = meter.CreateHistogram<double>("orderops.experiment.checkout.duration", "ms", "Time from first impression to conversion.");
     }
 
     public void OrderCreated(string persona, bool bulkDiscountApplied, decimal total, decimal discount)
@@ -112,6 +120,29 @@ public sealed class OrderOpsMetrics
         var tags = Tags();
         tags.Add("content_type", contentType);
         _uploads.Add(1, tags);
+    }
+
+    public void ExperimentImpression(string runId, string variant, string sessionId) =>
+        _experimentImpressions.Add(1, ExperimentTags(runId, variant, sessionId));
+
+    public void ExperimentConversion(string runId, string variant, string sessionId, decimal orderValue, double? durationMs)
+    {
+        var tags = ExperimentTags(runId, variant, sessionId);
+        _experimentConversions.Add(1, tags);
+        _experimentOrderValue.Record((double)orderValue, tags);
+        if (durationMs is { } elapsed)
+        {
+            _experimentCheckoutDuration.Record(elapsed, tags);
+        }
+    }
+
+    private TagList ExperimentTags(string runId, string variant, string sessionId)
+    {
+        var tags = Tags();
+        tags.Add("experiment_run_id", runId);
+        tags.Add("variant", variant);
+        tags.Add("session_id", sessionId);
+        return tags;
     }
 
     private TagList Tags() => new(_common);

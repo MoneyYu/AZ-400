@@ -1,18 +1,25 @@
 @model OrdersIndexViewModel
 @{
     ViewData["Title"] = "Orders";
+    var paging = new PaginationViewModel(Model.Page.Page, Model.Page.PageSize, Model.Page.TotalPages, "/orders", new Dictionary<string, string?>
+    {
+        ["status"] = Model.Status,
+        ["customer"] = Model.Customer,
+        ["mine"] = Model.MineOnly ? "true" : null,
+    });
 }
 
 <header class="page-head">
     <div>
         <p class="eyebrow">Orders</p>
         <h1>Order book</h1>
-        <p class="lead">@Display.Plural(Model.Orders.Count, "order") shown@(Model.MineOnly ? $" for {Model.Persona.CustomerName}" : "").</p>
+        <p class="lead" data-match-count>@Display.Plural(Model.Page.TotalCount, "order") match@(Model.Page.TotalCount == 1 ? "es" : "") your filters@(Model.MineOnly ? $" for {Model.Persona.CustomerName}" : "").</p>
     </div>
     <p class="actions"><a class="btn btn--primary" href="/orders/new"><svg class="icon" aria-hidden="true"><use href="#i-plus" /></svg>New order</a></p>
 </header>
 
 <form method="get" action="/orders" class="filters">
+    <input type="hidden" name="pageSize" value="@Model.Page.PageSize" />
     <label class="field">
         <span>Status</span>
         <select name="status">
@@ -32,7 +39,7 @@
     <a class="btn btn--ghost" href="/orders">Reset</a>
 </form>
 
-@if (Model.Orders.Count == 0)
+@if (Model.Page.Items.Count == 0)
 {
     <div class="empty">
         <p><strong>No orders match.</strong></p>
@@ -55,7 +62,7 @@ else
                     </tr>
                 </thead>
                 <tbody>
-                    @foreach (var order in Model.Orders)
+                    @foreach (var order in Model.Page.Items)
                     {
                         <tr data-order="@order.Id">
                             <td>
@@ -83,3 +90,4 @@ else
         </div>
     </div>
 }
+<partial name="_Pagination" model="paging" />
