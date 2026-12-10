@@ -10,6 +10,8 @@ parameters:
     type: string
   - name: baselineSha
     type: string
+  - name: baselineVersion
+    type: string
 
 steps:
   - task: AzureCLI@2
@@ -19,6 +21,7 @@ steps:
       WEB_APP_NAME: ${{ parameters.webAppName }}
       PRODUCTION_BASE_URL: ${{ parameters.productionBaseUrl }}
       BASELINE_SHA: ${{ parameters.baselineSha }}
+      BASELINE_VERSION: ${{ parameters.baselineVersion }}
     inputs:
       azureSubscription: ${{ parameters.azureServiceConnection }}
       scriptType: pscore
@@ -39,8 +42,10 @@ steps:
         }
         az webapp traffic-routing clear --resource-group $env:RESOURCE_GROUP --name $env:WEB_APP_NAME
         if ($LASTEXITCODE -ne 0) { throw 'Could not clear canary routing.' }
-        $production = ./scripts/Assert-DemoInfo.ps1 -BaseUrl $env:PRODUCTION_BASE_URL -ExpectedSha $env:BASELINE_SHA
+        ./scripts/Resolve-DemoVersion.ps1 -Version $env:BASELINE_VERSION | Out-Null
+        $production = ./scripts/Assert-DemoInfo.ps1 -BaseUrl $env:PRODUCTION_BASE_URL -ExpectedSha $env:BASELINE_SHA -ExpectedVersion $env:BASELINE_VERSION
         ./scripts/Invoke-DemoTraffic.ps1 -BaseUrl $env:PRODUCTION_BASE_URL -Path /api/info `
           -MaxRequests 100 -IntervalMilliseconds 30 -FailUnderPercent 100 `
-          -ExpectedShas @($env:BASELINE_SHA) -RequireExactSha -ExpectedSlots @($production.slot)
+          -ExpectedShas @($env:BASELINE_SHA) -RequireExactSha -ExpectedSlots @($production.slot) `
+          -ExpectedVersionBySha @{ $env:BASELINE_SHA = $env:BASELINE_VERSION }
         Write-Host 'Every sampled response came from the production baseline after routing was cleared.'

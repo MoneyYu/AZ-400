@@ -64,35 +64,36 @@ stages:
                 az bicep build --file infra/bicep/main.bicep --outfile dist/main.json
                 if ($LASTEXITCODE -ne 0) { throw "az bicep build failed." }
 
-  - stage: Plan
-    displayName: plan and what-if
-    dependsOn: Validate
-    condition: and(succeeded(), eq('${{ parameters.action }}', 'plan'), ne(variables['Build.Reason'], 'PullRequest'))
-    jobs:
-      - job: Plan
-        steps:
-          - template: templates/install-terraform.yml
-          - task: AzureCLI@2
-            displayName: Terraform plan and Bicep what-if
-            env:
-              RESOURCE_GROUP: ${{ parameters.resourceGroup }}
-              GROUP_POSTFIX: ${{ parameters.groupPostfix }}
-              SERVICE_CONNECTION: ${{ parameters.azureServiceConnection }}
-            inputs:
-              azureSubscription: ${{ parameters.azureServiceConnection }}
-              scriptType: pscore
-              scriptLocation: inlineScript
-              inlineScript: |
-                foreach ($value in @($env:RESOURCE_GROUP, $env:GROUP_POSTFIX, $env:SERVICE_CONNECTION)) {
-                  if ([string]::IsNullOrWhiteSpace($value) -or $value -match '[<>]') { throw 'Set the service connection, resource group and group postfix.' }
-                }
-                $env:ARM_SUBSCRIPTION_ID = (az account show --query id -o tsv).Trim()
-                if ($LASTEXITCODE -ne 0 -or -not $env:ARM_SUBSCRIPTION_ID) { throw 'Could not resolve the Azure subscription.' }
-                terraform -chdir=TERRAFORM init -backend=false
-                if ($LASTEXITCODE -ne 0) { throw 'terraform init failed.' }
-                terraform -chdir=TERRAFORM plan -input=false -lock=false -var "group_postfix=$env:GROUP_POSTFIX"
-                if ($LASTEXITCODE -ne 0) { throw "terraform plan failed." }
-                $whatIf = @('deployment','group','what-if','--resource-group',$env:RESOURCE_GROUP,'--template-file','infra/bicep/main.bicep')
-                if (Test-Path infra/bicep/main.bicepparam) { $whatIf += @('--parameters','infra/bicep/main.bicepparam') }
-                az @whatIf
-                if ($LASTEXITCODE -ne 0) { throw "az deployment group what-if failed." }
+  - ${{ if eq(parameters.action, 'plan') }}:
+    - stage: Plan
+      displayName: plan and what-if
+      dependsOn: Validate
+      condition: and(succeeded(), ne(variables['Build.Reason'], 'PullRequest'))
+      jobs:
+        - job: Plan
+          steps:
+            - template: templates/install-terraform.yml
+            - task: AzureCLI@2
+              displayName: Terraform plan and Bicep what-if
+              env:
+                RESOURCE_GROUP: ${{ parameters.resourceGroup }}
+                GROUP_POSTFIX: ${{ parameters.groupPostfix }}
+                SERVICE_CONNECTION: ${{ parameters.azureServiceConnection }}
+              inputs:
+                azureSubscription: ${{ parameters.azureServiceConnection }}
+                scriptType: pscore
+                scriptLocation: inlineScript
+                inlineScript: |
+                  foreach ($value in @($env:RESOURCE_GROUP, $env:GROUP_POSTFIX, $env:SERVICE_CONNECTION)) {
+                    if ([string]::IsNullOrWhiteSpace($value) -or $value -match '[<>]') { throw 'Set the service connection, resource group and group postfix.' }
+                  }
+                  $env:ARM_SUBSCRIPTION_ID = (az account show --query id -o tsv).Trim()
+                  if ($LASTEXITCODE -ne 0 -or -not $env:ARM_SUBSCRIPTION_ID) { throw 'Could not resolve the Azure subscription.' }
+                  terraform -chdir=TERRAFORM init -backend=false
+                  if ($LASTEXITCODE -ne 0) { throw 'terraform init failed.' }
+                  terraform -chdir=TERRAFORM plan -input=false -lock=false -var "group_postfix=$env:GROUP_POSTFIX"
+                  if ($LASTEXITCODE -ne 0) { throw "terraform plan failed." }
+                  $whatIf = @('deployment','group','what-if','--resource-group',$env:RESOURCE_GROUP,'--template-file','infra/bicep/main.bicep')
+                  if (Test-Path infra/bicep/main.bicepparam) { $whatIf += @('--parameters','infra/bicep/main.bicepparam') }
+                  az @whatIf
+                  if ($LASTEXITCODE -ne 0) { throw "az deployment group what-if failed." }

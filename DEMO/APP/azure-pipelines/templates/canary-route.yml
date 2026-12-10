@@ -9,7 +9,11 @@ parameters:
     type: string
   - name: baselineSha
     type: string
+  - name: baselineVersion
+    type: string
   - name: candidateSha
+    type: string
+  - name: candidateVersion
     type: string
   - name: percentage
     type: number
@@ -25,7 +29,9 @@ steps:
       WEB_APP_NAME: ${{ parameters.webAppName }}
       PRODUCTION_BASE_URL: ${{ parameters.productionBaseUrl }}
       BASELINE_SHA: ${{ parameters.baselineSha }}
+      BASELINE_VERSION: ${{ parameters.baselineVersion }}
       CANDIDATE_SHA: ${{ parameters.candidateSha }}
+      CANDIDATE_VERSION: ${{ parameters.candidateVersion }}
       CI_SOURCE_SHA: $(resources.pipeline.ciBuild.sourceCommit)
       PERCENTAGE: ${{ parameters.percentage }}
       MIN_CANDIDATE: ${{ parameters.minimumCandidateRequests }}
@@ -44,6 +50,9 @@ steps:
         if ($env:BASELINE_SHA -ieq $env:CANDIDATE_SHA -or $env:CANDIDATE_SHA -ine $env:CI_SOURCE_SHA) {
           throw 'Candidate must differ from baseline and match the selected CI source.'
         }
+        foreach ($version in @($env:BASELINE_VERSION, $env:CANDIDATE_VERSION)) {
+          ./scripts/Resolve-DemoVersion.ps1 -Version $version | Out-Null
+        }
         $appJson = az webapp show -g $env:RESOURCE_GROUP -n $env:WEB_APP_NAME -o json
         if ($LASTEXITCODE -ne 0) { throw 'Could not discover the production web app.' }
         $app = $appJson | ConvertFrom-Json
@@ -52,13 +61,14 @@ steps:
             $url.Scheme -ne 'https' -or $url.Host -notin @($app.hostNames)) {
           throw 'Production URL must be an HTTPS hostname assigned to this web app.'
         }
-        $productionInfo = ./scripts/Assert-DemoInfo.ps1 -BaseUrl $env:PRODUCTION_BASE_URL -ExpectedSha $env:BASELINE_SHA
+        ./scripts/Assert-DemoInfo.ps1 -BaseUrl $env:PRODUCTION_BASE_URL -ExpectedSha $env:BASELINE_SHA -ExpectedVersion $env:BASELINE_VERSION | Out-Null
         $canaryHost = az webapp show -g $env:RESOURCE_GROUP -n $env:WEB_APP_NAME --slot canary --query defaultHostName -o tsv
         if ($LASTEXITCODE -ne 0 -or -not $canaryHost) { throw 'Could not discover the canary hostname.' }
-        $canaryInfo = ./scripts/Assert-DemoInfo.ps1 -BaseUrl "https://$($canaryHost.Trim())" -ExpectedSha $env:CANDIDATE_SHA
+        ./scripts/Assert-DemoInfo.ps1 -BaseUrl "https://$($canaryHost.Trim())" -ExpectedSha $env:CANDIDATE_SHA -ExpectedVersion $env:CANDIDATE_VERSION | Out-Null
         az webapp traffic-routing set -g $env:RESOURCE_GROUP -n $env:WEB_APP_NAME --distribution "canary=$env:PERCENTAGE"
         if ($LASTEXITCODE -ne 0) { throw "Could not set $env:PERCENTAGE% canary routing." }
+        $versions = @{ $env:BASELINE_SHA = $env:BASELINE_VERSION; $env:CANDIDATE_SHA = $env:CANDIDATE_VERSION }
         ./scripts/Invoke-DemoTraffic.ps1 -BaseUrl $env:PRODUCTION_BASE_URL -Path /api/info `
           -MaxRequests 120 -FailUnderPercent 95 -ExpectedShas @($env:BASELINE_SHA, $env:CANDIDATE_SHA) `
-          -RequireExactSha -ExpectedVersions @($productionInfo.version, $canaryInfo.version) `
+          -RequireExactSha -ExpectedVersionBySha $versions `
           -RequireSha $env:CANDIDATE_SHA -MinRequiredShaRequests ([int]$env:MIN_CANDIDATE)

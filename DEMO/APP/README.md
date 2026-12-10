@@ -171,7 +171,8 @@ These paths are relative to the exported class-repository root. Register the YAM
 `azure-pipelines\` as Azure Pipelines; name `01-ci-build-test.yml` **`01-ci-build-test`** exactly.
 Authorize the `ciBuild` pipeline resource for the CD pipelines. Select a successful `01` run in
 the resource picker: its `drop` contains one ZIP and a manifest with version, full source SHA, and
-ZIP SHA-256. `03`, `03b`, and `04` validate that selected artifact; they do not rebuild it.
+ZIP SHA-256. `03`, `03b`, and `04` clean only that drop before each download and validate the
+selected artifact; they do not rebuild it.
 
 All Linux pipelines default to `AZ400-SelfHosted-Sandbox` with an `Agent.OS=Linux` demand.
 `agentPool: Hosted` explicitly selects `ubuntu-latest` and requires hosted parallelism.
@@ -217,12 +218,17 @@ native filesystem scan in `07` also needs an available Trivy binary and vulnerab
 For `03`, configure approval and branch-control checks on the `production` Environment in the
 Azure DevOps UI; YAML does not create them. Keep `slot-rollback`, `blue-green`, and
 `canary-rollback` unprotected or otherwise suitable for immediate recovery. Before `03b`, place the
-selected candidate on staging and record the full baseline and candidate SHAs; the probe starts
-inside the swap job after any Environment checks. For `04`, provide those SHAs and select the CI
-candidate; failures automatically clear routing, while `action: rollback` clears it manually.
-Both paths verify sampled production-only responses. For `05`, record the existing AKS deployment
-revision and baseline SHA before deploying the digest; rollback uses that revision and verifies
-the baseline at `aksBaseUrl`. The agent needs `kubectl` for both actions and `kustomize` for deploy.
+selected candidate on staging and record the full baseline and candidate SHAs and the baseline
+version. Set `expectedBaselineSha`, `expectedBaselineVersion`, and `expectedCandidateSha` for
+`03b` and `04`; select the candidate's successful CI run, including for swap-back. Its manifest
+provides the expected candidate version in every swap and routing job. The probe starts inside the
+swap job after Environment checks; it and the canary histogram reject mismatched version/SHA pairs.
+`04` failures automatically clear routing, while `action: rollback` clears it manually; both verify
+sampled production-only responses. For `05`, record the existing AKS deployment revision and
+baseline SHA before deploying the digest; rollback uses that revision and verifies the baseline at
+`aksBaseUrl`. The agent needs `kubectl` for both actions and `kustomize` for deploy.
+For `06`, the default `validate` action does not compile the service-connection-dependent Plan stage;
+only an explicitly selected `plan` compiles it, and PR runs still cannot execute it.
 
 ### Flag and experiment recovery
 
@@ -248,17 +254,35 @@ Restore the two original app settings manually, including whether each was absen
 
 ### Failure-to-Bug prerequisites
 
-For `09`, preinstall the Azure CLI `azure-devops` and `log-analytics` extensions; dynamic extension
-installation is disabled. Grant the service connection access to the named web app and workspace,
+For `09`, an administrator must preinstall approved Azure CLI `azure-devops` and `log-analytics`
+extensions with `AZURE_EXTENSION_DIR` set to `/opt/az400/azure-cli-extensions`, or set
+`azureExtensionDirectory` to another absolute, administrator-controlled path on every eligible
+agent. The directory **and its contents** must be readable by the agent but not writable by the
+agent account. Verify from the agent account, before the class:
+
+```sh
+AZURE_EXTENSION_DIR=/opt/az400/azure-cli-extensions AZURE_EXTENSION_USE_DYNAMIC_INSTALL=no az extension show --name azure-devops --output table
+AZURE_EXTENSION_DIR=/opt/az400/azure-cli-extensions AZURE_EXTENSION_USE_DYNAMIC_INSTALL=no az extension show --name log-analytics --output table
+```
+
+`AzureCLI@2` uses an isolated `AZURE_CONFIG_DIR`; the task explicitly passes this extension
+directory, so extensions installed only in the agent's default `~/.azure/cliextensions` are not
+enough. Dynamic installation is disabled. A hosted agent must be provisioned with the trusted
+directory for each job or use a prepared self-hosted agent. See the
+[Azure CLI extension documentation](https://learn.microsoft.com/en-us/cli/azure/azure-cli-extensions-overview).
+Grant the service connection access to the named web app and workspace,
 and grant the project Build Service permission to create Bugs in the supplied Area Path and
 `Sprint 5` Iteration Path. The production URL must belong to that app, and the workspace and
 Application Insights resource ID must describe its real telemetry. In an exclusive window, the
 helper records the prior diagnostics value and sticky status, enables it, sends 1–10 real HTTP 500s,
 then waits for matching W3C trace evidence before creating a Bug. Delayed ingestion or sampling can
-cause an explicit timeout; no Bug is created without the expected evidence. Finally it restores and
-verifies the original setting. If the agent is forcibly terminated, inspect the app setting and its
-slot-sticky status and restore the recorded state manually; if creation returned an error, check
-Boards before retrying to avoid duplicate Bugs.
+cause an explicit timeout; no Bug is created without the expected evidence. The helper uses a
+10-minute workflow deadline and a separate 3-minute cleanup budget by default (maximum 15 and
+5 minutes), within a 35-minute job timeout; individual Azure CLI calls are also bounded. Finally
+it restores and verifies the original setting. If the agent is forcibly terminated or a remote
+mutation times out, inspect and restore the recorded app setting and slot-sticky status manually:
+a submitted remote operation may still finish after a client timeout. If Bug creation returned an
+error, check Boards before retrying to avoid duplicates.
 
 For `08`, authenticate to the project-scoped feed and grant the job token package promotion access.
 The pipeline pushes to `@Local`, optionally promotes to `@Release`, then verifies an isolated

@@ -19,6 +19,9 @@ parameters:
   - name: expectedBaselineSha
     type: string
     default: <baseline-sha>
+  - name: expectedBaselineVersion
+    type: string
+    default: <baseline-version>
   - name: expectedCandidateSha
     type: string
     default: <candidate-sha>
@@ -60,6 +63,7 @@ stages:
               steps:
                 - checkout: self
                 - download: none
+                - template: templates/clean-ci-artifact.yml
                 - download: ciBuild
                   artifact: drop
                 - template: templates/verify-ci-artifact.yml
@@ -104,6 +108,10 @@ stages:
               steps:
                 - checkout: self
                 - download: none
+                - template: templates/clean-ci-artifact.yml
+                - download: ciBuild
+                  artifact: drop
+                - template: templates/verify-ci-artifact.yml
                 - template: templates/canary-route.yml
                   parameters:
                     azureServiceConnection: ${{ parameters.azureServiceConnection }}
@@ -111,7 +119,9 @@ stages:
                     webAppName: ${{ parameters.webAppName }}
                     productionBaseUrl: ${{ parameters.productionBaseUrl }}
                     baselineSha: ${{ parameters.expectedBaselineSha }}
+                    baselineVersion: ${{ parameters.expectedBaselineVersion }}
                     candidateSha: ${{ parameters.expectedCandidateSha }}
+                    candidateVersion: $(CiVersion)
                     percentage: 10
 
   - stage: Canary50
@@ -128,6 +138,10 @@ stages:
               steps:
                 - checkout: self
                 - download: none
+                - template: templates/clean-ci-artifact.yml
+                - download: ciBuild
+                  artifact: drop
+                - template: templates/verify-ci-artifact.yml
                 - template: templates/canary-route.yml
                   parameters:
                     azureServiceConnection: ${{ parameters.azureServiceConnection }}
@@ -135,7 +149,9 @@ stages:
                     webAppName: ${{ parameters.webAppName }}
                     productionBaseUrl: ${{ parameters.productionBaseUrl }}
                     baselineSha: ${{ parameters.expectedBaselineSha }}
+                    baselineVersion: ${{ parameters.expectedBaselineVersion }}
                     candidateSha: ${{ parameters.expectedCandidateSha }}
+                    candidateVersion: $(CiVersion)
                     percentage: 50
                     minimumCandidateRequests: 5
 
@@ -163,6 +179,7 @@ stages:
                     webAppName: ${{ parameters.webAppName }}
                     productionBaseUrl: ${{ parameters.productionBaseUrl }}
                     baselineSha: ${{ parameters.expectedBaselineSha }}
+                    baselineVersion: ${{ parameters.expectedBaselineVersion }}
 
   - stage: RollbackManual
     displayName: Clear routing
@@ -185,3 +202,4 @@ stages:
                     webAppName: ${{ parameters.webAppName }}
                     productionBaseUrl: ${{ parameters.productionBaseUrl }}
                     baselineSha: ${{ parameters.expectedBaselineSha }}
+                    baselineVersion: ${{ parameters.expectedBaselineVersion }}

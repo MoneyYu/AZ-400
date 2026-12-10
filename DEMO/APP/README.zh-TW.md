@@ -160,7 +160,7 @@ Feed URL 與驗證由 `Build-DeployPackage.ps1`、GitHub Actions 或 `NuGetAuthe
 Pipelines；`01-ci-build-test.yml` 的 Pipeline 名稱必須是 **`01-ci-build-test`**。授權 CD
 Pipeline 使用 `ciBuild` 資源，並在資源選擇器選擇成功的 `01` run。其 `drop` 包含單一 ZIP
 及記錄 version、完整 source SHA、ZIP SHA-256 的 manifest。`03`、`03b`、`04` 驗證選定成品，
-不會重新建置。
+每次下載前只清除該 drop，不會重新建置。
 
 所有 Linux Pipeline 預設使用 `AZ400-SelfHosted-Sandbox`，並要求 `Agent.OS=Linux`。
 明確設定 `agentPool: Hosted` 才會使用 `ubuntu-latest`，且需要 hosted parallelism。
@@ -202,12 +202,18 @@ ACR 可能留下未驗證、未鎖定的 image；清除或重試前請先檢查�
 
 `03` 的 `production` Environment 核准與 branch-control checks 必須在 Azure DevOps UI
 設定，YAML 不會建立。`slot-rollback`、`blue-green`、`canary-rollback` 應不設保護，或以
-可立即復原的方式設定。執行 `03b` 前先將選定 candidate 放上 staging，並記錄完整 baseline
-與 candidate SHA；探測在所有 Environment checks 之後、同一個 swap job 內啟動。`04` 請指定
-這兩個 SHA 與選定的 CI candidate；失敗時自動清除導流，`action: rollback` 則手動清除。
-兩種路徑都會抽樣驗證只有 production 回應。`05` 在部署 digest 前須記錄現有 AKS deployment
+可立即復原的方式設定。執行 `03b` 前先將選定 candidate 放上 staging，並記錄完整 baseline、
+candidate SHA 與 baseline version。`03b` 和 `04` 都需設定 `expectedBaselineSha`、
+`expectedBaselineVersion`、`expectedCandidateSha`，並選擇 candidate 對應的成功 CI run；
+swap-back 時也須選同一個 candidate run。每個 swap 與導流工作都從 manifest 取得預期的 candidate
+version；探測在 Environment checks 之後於同一個 swap job 啟動，並與 canary histogram 一樣
+拒絕不相符的 version/SHA 配對。
+`04` 失敗時自動清除導流，`action: rollback` 則手動清除；兩種路徑都會抽樣驗證只有
+production 回應。`05` 在部署 digest 前須記錄現有 AKS deployment
 revision 與 baseline SHA；復原時使用該 revision，並在 `aksBaseUrl` 驗證 baseline。兩種動作
 皆需要 agent 上的 `kubectl`，部署還需要 `kustomize`。
+`06` 預設 `validate` 不會編譯需要 service connection 的 Plan stage；僅明確選擇 `plan` 才會
+編譯，且 PR run 仍不會執行。
 
 ### 旗標與實驗復原
 
@@ -231,15 +237,30 @@ artifact 或 `observability\kql-queries.kql` 中的 query 8；Pipeline 不會即
 
 ### 失敗轉 Bug 的前置條件
 
-執行 `09` 前，先安裝 Azure CLI 的 `azure-devops`、`log-analytics` extensions；Pipeline
-停用動態 extension 安裝。授予 service connection 存取指定 web app 與 workspace 的權限，
+執行 `09` 前，請管理員在設定 `AZURE_EXTENSION_DIR=/opt/az400/azure-cli-extensions` 的
+情況下預先安裝已核准的 Azure CLI `azure-devops`、`log-analytics` extensions；也可將
+`azureExtensionDirectory` 設為每個可用 agent 上其他由管理員控管的絕對路徑。目錄**及其內容**
+必須允許 agent 讀取，但不能讓 agent 帳號寫入。課前以 agent 帳號驗證：
+
+```sh
+AZURE_EXTENSION_DIR=/opt/az400/azure-cli-extensions AZURE_EXTENSION_USE_DYNAMIC_INSTALL=no az extension show --name azure-devops --output table
+AZURE_EXTENSION_DIR=/opt/az400/azure-cli-extensions AZURE_EXTENSION_USE_DYNAMIC_INSTALL=no az extension show --name log-analytics --output table
+```
+
+`AzureCLI@2` 使用隔離的 `AZURE_CONFIG_DIR`；此 task 會明確傳入上述 extension 目錄，
+因此只安裝在 agent 預設 `~/.azure/cliextensions` 並不足夠。Pipeline 停用動態安裝；若使用
+hosted agent，必須每次 job 都先準備可信目錄，否則請使用已準備好的 self-hosted agent。
+請參考 [Azure CLI extension 文件](https://learn.microsoft.com/en-us/cli/azure/azure-cli-extensions-overview)。
+授予 service connection 存取指定 web app 與 workspace 的權限，
 並授予專案 Build Service 在指定 Area Path 與 `Sprint 5` Iteration Path 建立 Bug 的權限。
 Production URL 必須屬於該 app，workspace 與 Application Insights resource ID 必須對應其
 真實遙測。在獨占時段中，helper 會記錄原診斷值與 sticky 狀態、啟用診斷、送出 1–10 次真實
 HTTP 500，並等待相同 W3C trace 的證據後才建立 Bug。擷取延遲或 sampling 可能導致明確逾時；
-沒有預期證據就不會建立 Bug。最後會還原並驗證原設定。若 agent 被強制終止，請檢查 app setting
-及其 slot-sticky 狀態，並依記錄人工還原；若建立動作回報錯誤，重試前先檢查 Boards，避免重複
-Bug。
+沒有預期證據就不會建立 Bug。Helper 預設有 10 分鐘 workflow deadline 與獨立的 3 分鐘 cleanup
+預算（上限分別為 15 與 5 分鐘），涵蓋於 35 分鐘的 job timeout 中；每次 Azure CLI 呼叫也有
+上限。最後會還原並驗證原設定。若 agent 被強制終止或遠端變更逾時，請檢查 app setting 與
+slot-sticky 狀態並依記錄人工還原：已送出的遠端操作可能在 client 逾時後才完成。若 Bug 建立動作
+回報錯誤，重試前先檢查 Boards，避免重複 Bug。
 
 `08` 使用 project-scoped feed 驗證，並授予 job token 套件升級權限。Pipeline 推送至
 `@Local`、可選擇升級至 `@Release`，再由選定 view 執行隔離還原及 package-mode build；

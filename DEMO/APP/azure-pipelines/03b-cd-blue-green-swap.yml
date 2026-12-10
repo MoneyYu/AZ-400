@@ -19,6 +19,9 @@ parameters:
   - name: expectedBaselineSha
     type: string
     default: <baseline-sha>
+  - name: expectedBaselineVersion
+    type: string
+    default: <baseline-version>
   - name: expectedCandidateSha
     type: string
     default: <candidate-sha>
@@ -60,6 +63,7 @@ stages:
               steps:
                 - checkout: self
                 - download: none
+                - template: templates/clean-ci-artifact.yml
                 - download: ciBuild
                   artifact: drop
                 - template: templates/verify-ci-artifact.yml
@@ -71,7 +75,9 @@ stages:
                     WEB_APP_NAME: ${{ parameters.webAppName }}
                     PRODUCTION_BASE_URL: ${{ parameters.productionBaseUrl }}
                     BASELINE_SHA: ${{ parameters.expectedBaselineSha }}
+                    BASELINE_VERSION: ${{ parameters.expectedBaselineVersion }}
                     CANDIDATE_SHA: ${{ parameters.expectedCandidateSha }}
+                    CI_VERSION: $(CiVersion)
                     CI_SOURCE_SHA: $(resources.pipeline.ciBuild.sourceCommit)
                     ACTION: ${{ parameters.action }}
                   inputs:
@@ -89,6 +95,9 @@ stages:
                       if ($env:BASELINE_SHA -ieq $env:CANDIDATE_SHA -or $env:CANDIDATE_SHA -ine $env:CI_SOURCE_SHA) {
                         throw 'Baseline and candidate must differ; candidate must match the selected successful CI run.'
                       }
+                      foreach ($version in @($env:BASELINE_VERSION, $env:CI_VERSION)) {
+                        ./scripts/Resolve-DemoVersion.ps1 -Version $version | Out-Null
+                      }
                       $appJson = az webapp show -g $env:RESOURCE_GROUP -n $env:WEB_APP_NAME -o json
                       if ($LASTEXITCODE -ne 0) { throw 'Could not discover the production web app.' }
                       $app = $appJson | ConvertFrom-Json
@@ -101,19 +110,23 @@ stages:
                       if ($LASTEXITCODE -ne 0 -or -not $stagingHost) { throw 'Could not discover the staging hostname.' }
                       $beforeProduction = if ($env:ACTION -eq 'deploy') { $env:BASELINE_SHA } else { $env:CANDIDATE_SHA }
                       $beforeStaging = if ($env:ACTION -eq 'deploy') { $env:CANDIDATE_SHA } else { $env:BASELINE_SHA }
-                      ./scripts/Assert-DemoInfo.ps1 -BaseUrl $env:PRODUCTION_BASE_URL -ExpectedSha $beforeProduction | Out-Null
-                      ./scripts/Assert-DemoInfo.ps1 -BaseUrl "https://$($stagingHost.Trim())" -ExpectedSha $beforeStaging | Out-Null
+                      $beforeProductionVersion = if ($env:ACTION -eq 'deploy') { $env:BASELINE_VERSION } else { $env:CI_VERSION }
+                      $beforeStagingVersion = if ($env:ACTION -eq 'deploy') { $env:CI_VERSION } else { $env:BASELINE_VERSION }
+                      ./scripts/Assert-DemoInfo.ps1 -BaseUrl $env:PRODUCTION_BASE_URL -ExpectedSha $beforeProduction -ExpectedVersion $beforeProductionVersion | Out-Null
+                      ./scripts/Assert-DemoInfo.ps1 -BaseUrl "https://$($stagingHost.Trim())" -ExpectedSha $beforeStaging -ExpectedVersion $beforeStagingVersion | Out-Null
 
                       $id = [guid]::NewGuid().ToString('N')
                       $readyFile = Join-Path $env:AGENT_TEMPDIRECTORY "probe-$id.ready"
                       $stopFile = Join-Path $env:AGENT_TEMPDIRECTORY "probe-$id.stop"
                       $logFile = Join-Path $env:AGENT_TEMPDIRECTORY "probe-$id.log"
                       $trafficScript = Join-Path $env:BUILD_SOURCESDIRECTORY 'scripts/Invoke-DemoTraffic.ps1'
-                      $probe = Start-Job -ArgumentList $trafficScript, $env:PRODUCTION_BASE_URL, $readyFile, $stopFile, $env:BASELINE_SHA, $env:CANDIDATE_SHA -ScriptBlock {
-                        param($script, $base, $ready, $stop, $baseline, $candidate)
+                      $probe = Start-Job -ArgumentList $trafficScript, $env:PRODUCTION_BASE_URL, $readyFile, $stopFile, $env:BASELINE_SHA, $env:CANDIDATE_SHA, $env:BASELINE_VERSION, $env:CI_VERSION -ScriptBlock {
+                        param($script, $base, $ready, $stop, $baseline, $candidate, $baselineVersion, $candidateVersion)
+                        $versions = @{ $baseline = $baselineVersion; $candidate = $candidateVersion }
                         & $script -BaseUrl $base -Path '/api/info?x-ms-routing-name=self' `
                           -DurationSeconds 900 -IntervalMilliseconds 250 -FailUnderPercent 100 `
-                          -ExpectedShas @($baseline, $candidate) -RequireExactSha -ReadyFile $ready -StopFile $stop
+                          -ExpectedShas @($baseline, $candidate) -RequireExactSha -ExpectedVersionBySha $versions `
+                          -ReadyFile $ready -StopFile $stop
                       }
                       try {
                         $deadline = (Get-Date).AddSeconds(60)
@@ -144,5 +157,5 @@ stages:
                           throw "Probe failed, timed out, or ended before the swap completed: $reason"
                         }
                       }
-                      ./scripts/Assert-DemoInfo.ps1 -BaseUrl $env:PRODUCTION_BASE_URL -ExpectedSha $beforeStaging | Out-Null
-                      ./scripts/Assert-DemoInfo.ps1 -BaseUrl "https://$($stagingHost.Trim())" -ExpectedSha $beforeProduction | Out-Null
+                      ./scripts/Assert-DemoInfo.ps1 -BaseUrl $env:PRODUCTION_BASE_URL -ExpectedSha $beforeStaging -ExpectedVersion $beforeStagingVersion | Out-Null
+                      ./scripts/Assert-DemoInfo.ps1 -BaseUrl "https://$($stagingHost.Trim())" -ExpectedSha $beforeProduction -ExpectedVersion $beforeProductionVersion | Out-Null

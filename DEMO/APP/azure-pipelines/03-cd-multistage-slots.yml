@@ -56,6 +56,7 @@ stages:
               steps:
                 - checkout: self
                 - download: none
+                - template: templates/clean-ci-artifact.yml
                 - download: ciBuild
                   artifact: drop
                 - template: templates/verify-ci-artifact.yml
@@ -84,6 +85,7 @@ stages:
               steps:
                 - checkout: self
                 - download: none
+                - template: templates/clean-ci-artifact.yml
                 - download: ciBuild
                   artifact: drop
                 - template: templates/verify-ci-artifact.yml

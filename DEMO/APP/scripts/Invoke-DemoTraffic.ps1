@@ -35,6 +35,8 @@ param(
 
     [switch]$RequireExactSha,
 
+    [hashtable]$ExpectedVersionBySha = @{},
+
     [string[]]$ExpectedRevisions = @(),
 
     [string]$RequireSlot,
@@ -61,6 +63,14 @@ if ($DurationSeconds -lt 0 -or $MaxRequests -lt 0) {
 }
 if ($RequireExactSha -and $ExpectedShas.Count -eq 0) {
     throw '-RequireExactSha needs at least one expected SHA.'
+}
+$mappedShas = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+foreach ($key in $ExpectedVersionBySha.Keys) {
+    if ([string]$key -notmatch '^[0-9a-fA-F]{40}$' -or
+        [string]::IsNullOrWhiteSpace([string]$ExpectedVersionBySha[$key]) -or
+        -not $mappedShas.Add([string]$key)) {
+        throw 'ExpectedVersionBySha requires unique full SHAs and nonempty versions.'
+    }
 }
 if ($ReadyFile -and $StopFile -and $ReadyFile -eq $StopFile) {
     throw 'ReadyFile and StopFile must be different paths.'
@@ -124,6 +134,7 @@ $client.DefaultRequestHeaders.TryAddWithoutValidation('Pragma', 'no-cache') | Ou
 $counts = @{}
 $requiredSlotCount = 0
 $requiredShaCount = 0
+$identityMismatches = 0
 $total = 0
 $healthy = 0
 $failed = 0
@@ -167,6 +178,14 @@ try {
                                 ))
                             } | Select-Object -First 1
                         )
+                    }
+                    if ($ExpectedVersionBySha.Count -gt 0) {
+                        $matchingKeys = @($ExpectedVersionBySha.Keys | Where-Object { [string]$_ -ieq $sha })
+                        if ($matchingKeys.Count -ne 1 -or
+                            $version -cne [string]$ExpectedVersionBySha[$matchingKeys[0]]) {
+                            $metadataValid = $false
+                            $identityMismatches++
+                        }
                     }
                     if ($ExpectedRevisions.Count -gt 0) {
                         $metadataValid = $metadataValid -and [bool](
@@ -223,6 +242,9 @@ finally {
 Write-Histogram -Counts $counts -Total $total -Healthy $healthy -Failed $failed
 if ($total -eq 0) { throw "No requests were sent." }
 $rate = 100.0 * $healthy / $total
+if ($identityMismatches -gt 0) {
+    throw "Observed $identityMismatches response(s) with an unexpected version/SHA identity."
+}
 if (-not [string]::IsNullOrWhiteSpace($RequireSlot) -and $requiredSlotCount -lt $MinRequiredSlotRequests) {
     throw "Required slot '$RequireSlot' was observed $requiredSlotCount time(s); expected at least $MinRequiredSlotRequests valid response(s)."
 }

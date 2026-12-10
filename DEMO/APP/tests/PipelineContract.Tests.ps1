@@ -202,10 +202,10 @@ Describe 'Azure Pipelines contracts' {
         $text | Should Match 'Invoke-DemoBugFeedback\.ps1'
         $helper | Should Match 'finally\s*\{'
         $helper | Should Match 'Diagnostics__EnableSimulation'
-        $helper | Should Match 'az monitor log-analytics query'
-        $helper | Should Match 'az boards work-item create'
+        $helper | Should Match "'monitor', 'log-analytics', 'query'"
+        $helper | Should Match "'boards', 'work-item', 'create'"
         $text | Should Match 'AZURE_DEVOPS_EXT_PAT'
-        $helper.IndexOf('az monitor log-analytics query') | Should BeLessThan $helper.IndexOf('az boards work-item create')
+        $helper.IndexOf("'monitor', 'log-analytics', 'query'") | Should BeLessThan $helper.IndexOf("'boards', 'work-item', 'create'")
     }
 
     It 'the named demo scripts and KQL file are present' {
@@ -437,7 +437,7 @@ Describe 'Deployment identity checks' {
     }
 }
 
-Describe 'Live swap probe' {
+Describe 'Live swap probe' -Tags 'FixRound1' {
     function Start-InfoServer([string]$Directory, [string]$Sha) {
         $portFile = Join-Path $Directory 'port'
         $stopFile = Join-Path $Directory 'stop-server'
@@ -560,6 +560,44 @@ Describe 'Live swap probe' {
                     -ExpectedShas @($baseline, $candidate) -RequireExactSha -RequireSha $candidate
             }
             catch { $rejected = $_.Exception.Message -like '*Required SHA*' }
+            $rejected | Should Be $true
+        }
+        finally {
+            if ($server) {
+                [IO.File]::WriteAllText($server.StopFile, '')
+                $null = Wait-Job $server.Job -Timeout 3
+                Stop-Job $server.Job -ErrorAction SilentlyContinue
+                Remove-Job $server.Job -Force
+            }
+            Remove-Item -LiteralPath $directory -Recurse -Force
+        }
+    }
+
+    It 'rejects a crossed version and SHA pair even when both are individually allowed' {
+        $directory = Join-Path $PSScriptRoot ('.pipeline-contract-' + [guid]::NewGuid().ToString('N'))
+        New-Item -ItemType Directory -Path $directory | Out-Null
+        $server = $null
+        try {
+            $baseline = '0123456789abcdef0123456789abcdef01234567'
+            $candidate = '1111111111111111111111111111111111111111'
+            $server = Start-InfoServer $directory $baseline
+            $common = @{
+                BaseUrl = "http://127.0.0.1:$($server.Port)"
+                MaxRequests = 1
+                IntervalMilliseconds = 0
+                FailUnderPercent = 100
+                ExpectedShas = @($baseline, $candidate)
+                RequireExactSha = $true
+            }
+            & (Join-Path $scriptRoot 'Invoke-DemoTraffic.ps1') @common `
+                -ExpectedVersionBySha @{ $baseline = '1.1.42'; $candidate = '1.1.43' } | Out-Null
+            $rejected = $false
+            $common.FailUnderPercent = 0
+            try {
+                & (Join-Path $scriptRoot 'Invoke-DemoTraffic.ps1') @common `
+                    -ExpectedVersionBySha @{ $baseline = '1.1.43'; $candidate = '1.1.42' }
+            }
+            catch { $rejected = $_.Exception.Message -like '*version/SHA identity*' }
             $rejected | Should Be $true
         }
         finally {
@@ -920,13 +958,14 @@ Describe 'A/B experiment traffic' {
     }
 }
 
-Describe 'Test-to-Bug feedback safety' {
+Describe 'Test-to-Bug feedback safety' -Tags 'FixRound1' {
     function global:az {
         $arguments = @($args)
         $global:LASTEXITCODE = 0
         $operation = $arguments[0..([Math]::Min(3, $arguments.Count - 1))] -join ' '
         $global:FeedbackFixture.Calls.Add($operation)
         if ($arguments[0] -eq 'extension' -and $arguments[1] -eq 'show') {
+            if ($env:AZURE_EXTENSION_USE_DYNAMIC_INSTALL -ne 'no') { throw 'Dynamic extension installation must remain disabled.' }
             $extension = $arguments[[array]::IndexOf($arguments, '--name') + 1]
             if ($extension -eq $global:FeedbackFixture.MissingExtension) { $global:LASTEXITCODE = 1 }
             return
@@ -990,13 +1029,12 @@ Describe 'Test-to-Bug feedback safety' {
         if ($arguments[0..2] -join ' ' -eq 'monitor log-analytics query') {
             $global:FeedbackFixture.Query = $arguments[[array]::IndexOf($arguments, '--analytics-query') + 1]
             if ($global:FeedbackFixture.QueryCount -lt 0) { $global:LASTEXITCODE = 1; return }
-            return @{
-                tables = @(@{
-                    name = 'PrimaryResult'
-                    columns = @(@{ name = 'evidenceCount'; type = 'long' })
-                    rows = ,@($global:FeedbackFixture.QueryCount)
-                })
-            } | ConvertTo-Json -Depth 10 -Compress
+            if ($null -ne $global:FeedbackFixture.QueryJson) { return $global:FeedbackFixture.QueryJson }
+            $count = if ($global:FeedbackFixture.QuerySequence.Count -gt 0) {
+                $global:FeedbackFixture.QuerySequence.Dequeue()
+            }
+            else { $global:FeedbackFixture.QueryCount }
+            return ConvertTo-Json -InputObject @(@{ evidenceCount = $count }) -Compress
         }
         if ($arguments[0..2] -join ' ' -eq 'boards work-item create') {
             $global:FeedbackFixture.Bugs++
@@ -1022,22 +1060,38 @@ Describe 'Test-to-Bug feedback safety' {
             ReadinessDelaySeconds = 0
             IngestionAttempts = 1
             IngestionDelaySeconds = 0
+            AzureCliInvoker = {
+                param([string[]]$Arguments, [int]$TimeoutMilliseconds)
+                $global:FeedbackFixture.Timeouts.Add($TimeoutMilliseconds)
+                $output = @(& az @Arguments)
+                [pscustomobject]@{ ExitCode = $global:LASTEXITCODE; StandardOutput = ($output -join "`n") }
+            }
         }
     }
 
     BeforeEach {
         $global:PreviousFeedbackToken = [Environment]::GetEnvironmentVariable('AZURE_DEVOPS_EXT_PAT', 'Process')
+        $global:PreviousExtensionDirectory = [Environment]::GetEnvironmentVariable('AZURE_EXTENSION_DIR', 'Process')
         $env:AZURE_DEVOPS_EXT_PAT = 'unit-test-token'
+        $env:AZURE_EXTENSION_DIR = $PSScriptRoot
         $global:FeedbackFixture = @{
             Calls = [Collections.Generic.List[string]]::new()
+            Timeouts = [Collections.Generic.List[int]]::new()
+            QuerySequence = [Collections.Generic.Queue[int]]::new()
             StickyNames = [Collections.ArrayList]@('KeepSticky', 'Diagnostics__EnableSimulation')
             TraceParents = [Collections.Generic.List[string]]::new()
             Exists = $true; Value = 'false'; Writes = 0; Bugs = 0; QueryCount = 3
             Host = 'app.example.invalid'; MissingExtension = ''; FaultStatus = 500
-            DiagnosticsEnabled = $true; Query = ''; BugArguments = @(); RestoredSlotProperties = $null
+            DiagnosticsEnabled = $true; Query = ''; QueryJson = $null; BugArguments = @(); RestoredSlotProperties = $null
+            ReadinessDelayMilliseconds = 0
         }
         Mock Invoke-WebRequest {
-            if ($Uri -like '*/health/ready*') { return [pscustomobject]@{ StatusCode = 200 } }
+            if ($Uri -like '*/health/ready*') {
+                if ($global:FeedbackFixture.ReadinessDelayMilliseconds -gt 0) {
+                    Start-Sleep -Milliseconds $global:FeedbackFixture.ReadinessDelayMilliseconds
+                }
+                return [pscustomobject]@{ StatusCode = 200 }
+            }
             if ($Uri -like '*/api/diagnostics/simulate*') {
                 $global:FeedbackFixture.TraceParents.Add([string]$Headers['traceparent'])
                 return [pscustomobject]@{ StatusCode = $global:FeedbackFixture.FaultStatus }
@@ -1057,7 +1111,8 @@ Describe 'Test-to-Bug feedback safety' {
     }
     AfterEach {
         [Environment]::SetEnvironmentVariable('AZURE_DEVOPS_EXT_PAT', $global:PreviousFeedbackToken, 'Process')
-        Remove-Variable FeedbackFixture, PreviousFeedbackToken -Scope Global -ErrorAction SilentlyContinue
+        [Environment]::SetEnvironmentVariable('AZURE_EXTENSION_DIR', $global:PreviousExtensionDirectory, 'Process')
+        Remove-Variable FeedbackFixture, PreviousFeedbackToken, PreviousExtensionDirectory -Scope Global -ErrorAction SilentlyContinue
     }
     AfterAll { Remove-Item Function:\az -Force -ErrorAction SilentlyContinue }
 
@@ -1067,6 +1122,7 @@ Describe 'Test-to-Bug feedback safety' {
         $parameters = New-FeedbackParameters
         & $helper @parameters | Out-Null
         $global:FeedbackFixture.Bugs | Should Be 1
+        ($global:FeedbackFixture.Timeouts | Where-Object { $_ -le 0 -or $_ -gt 45000 }).Count | Should Be 0
         $global:FeedbackFixture.Value | Should Be 'false'
         ($global:FeedbackFixture.StickyNames -contains 'Diagnostics__EnableSimulation') | Should Be $true
         $global:FeedbackFixture.TraceParents.Count | Should Be 3
@@ -1111,6 +1167,58 @@ Describe 'Test-to-Bug feedback safety' {
         $rejected | Should Be $true
         $global:FeedbackFixture.Bugs | Should Be 0
         $global:FeedbackFixture.Value | Should Be 'false'
+    }
+
+    It 'waits for the complete matching evidence count before creating a Bug' {
+        $global:FeedbackFixture.QuerySequence.Enqueue(2)
+        $global:FeedbackFixture.QuerySequence.Enqueue(3)
+        $parameters = New-FeedbackParameters
+        $parameters.IngestionAttempts = 2
+        & (Join-Path $scriptRoot 'Invoke-DemoBugFeedback.ps1') @parameters | Out-Null
+        @($global:FeedbackFixture.Calls | Where-Object { $_ -like 'monitor log-analytics query*' }).Count | Should Be 2
+        $global:FeedbackFixture.Bugs | Should Be 1
+        $global:FeedbackFixture.Value | Should Be 'false'
+    }
+
+    It 'rejects malformed, missing, duplicate or excessive evidence rows and restores diagnostics' {
+        $helper = Join-Path $scriptRoot 'Invoke-DemoBugFeedback.ps1'
+        foreach ($json in @(
+            '[]',
+            '[{}]',
+            'not-json',
+            '[{"evidenceCount":"not-a-number"}]',
+            '[{"evidenceCount":"3"}]',
+            '[{"evidenceCount":null}]',
+            '[{"evidenceCount":3.0}]',
+            '[{"evidenceCount":-1}]',
+            '[{"evidenceCount":2}]',
+            '[{"evidenceCount":4}]',
+            '[{"evidenceCount":3},{"evidenceCount":3}]',
+            '{"evidenceCount":3}'
+        )) {
+            $global:FeedbackFixture.QueryJson = $json
+            $parameters = New-FeedbackParameters
+            $rejected = $false
+            try { & $helper @parameters | Out-Null } catch { $rejected = $true }
+            $rejected | Should Be $true
+            $global:FeedbackFixture.Bugs | Should Be 0
+            $global:FeedbackFixture.Value | Should Be 'false'
+        }
+    }
+
+    It 'uses a separate cleanup budget after the workflow deadline and creates no Bug' {
+        $helper = Join-Path $scriptRoot 'Invoke-DemoBugFeedback.ps1'
+        $global:FeedbackFixture.ReadinessDelayMilliseconds = 1200
+        $parameters = New-FeedbackParameters
+        $parameters.WorkflowTimeoutSeconds = 1
+        $parameters.CleanupTimeoutSeconds = 10
+        $rejected = $false
+        try { & $helper @parameters | Out-Null }
+        catch { $rejected = $_.Exception.Message -match '(?i)deadline|timeout' }
+        $rejected | Should Be $true
+        ($global:FeedbackFixture.Writes -ge 2) | Should Be $true
+        $global:FeedbackFixture.Value | Should Be 'false'
+        $global:FeedbackFixture.Bugs | Should Be 0
     }
 
     It 'restores an absent production setting without un-sticking another slot' {
@@ -1161,6 +1269,120 @@ Describe 'Test-to-Bug feedback safety' {
         try { & $helper @parameters } catch { $rejected = $true }
         $rejected | Should Be $true
         $global:FeedbackFixture.Writes | Should Be 0
+    }
+
+    It 'rejects an untrusted relative extension path before changing settings' {
+        $env:AZURE_EXTENSION_DIR = 'relative-extension-directory'
+        $parameters = New-FeedbackParameters
+        $rejected = $false
+        try { & (Join-Path $scriptRoot 'Invoke-DemoBugFeedback.ps1') @parameters }
+        catch { $rejected = $_.Exception.Message -like '*AZURE_EXTENSION_DIR*' }
+        $rejected | Should Be $true
+        $global:FeedbackFixture.Writes | Should Be 0
+    }
+}
+
+Describe 'Fix round 1 pipeline contracts' -Tags 'FixRound1' {
+    It 'cleans exactly the selected CI drop immediately before every download' {
+        $total = 0
+        foreach ($file in Get-ChildItem -LiteralPath $pipelineRoot -Filter '*.yml' -Recurse -File) {
+            $text = Get-Content -LiteralPath $file.FullName -Raw
+            foreach ($match in [regex]::Matches($text, '(?m)^\s*- download:\s*ciBuild\s*$')) {
+                $total++
+                $before = $text.Substring(0, $match.Index)
+                $before | Should Match '(?m)- template:\s*templates/clean-ci-artifact\.yml\s*$'
+            }
+        }
+        ($total -ge 6) | Should Be $true
+        $template = Get-Content -Raw (Join-Path $pipelineRoot 'templates\clean-ci-artifact.yml') -ErrorAction SilentlyContinue
+        $template | Should Match 'Clear-CiArtifact\.ps1'
+    }
+
+    It 'removes the old drop without touching other CI workspace files' {
+        $workspace = Join-Path $PSScriptRoot ('.pipeline-contract-' + [guid]::NewGuid().ToString('N'))
+        try {
+            $drop = Join-Path $workspace 'ciBuild\drop'
+            New-Item -ItemType Directory -Path $drop -Force | Out-Null
+            Set-Content -LiteralPath (Join-Path $drop 'old.zip') -Value 'old'
+            $keep = Join-Path $workspace 'ciBuild\keep.txt'
+            Set-Content -LiteralPath $keep -Value 'keep'
+            & (Join-Path $scriptRoot 'Clear-CiArtifact.ps1') -Workspace $workspace
+            (Test-Path -LiteralPath $drop) | Should Be $false
+            (Test-Path -LiteralPath $keep) | Should Be $true
+            & (Join-Path $scriptRoot 'Clear-CiArtifact.ps1') -Workspace $workspace
+        }
+        finally { Remove-Item -LiteralPath $workspace -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+
+    It 'compiles the Plan stage only when plan was explicitly selected' {
+        $text = Read-PipelineText '06-iac-terraform-bicep.yml'
+        $text | Should Match '(?m)^  - \$\{\{ if eq\(parameters\.action, ''plan''\) \}\}:\r?\n    - stage: Plan\s*$'
+        $text | Should Match "ne\(variables\['Build.Reason'\], 'PullRequest'\)"
+    }
+
+    It 'propagates the selected manifest version into every swap and canary route check' {
+        $blueGreen = Read-PipelineText '03b-cd-blue-green-swap.yml'
+        $canary = Read-PipelineText '04-cd-canary-progressive.yml'
+        $route = Get-Content -Raw (Join-Path $pipelineRoot 'templates\canary-route.yml')
+        $blueGreen | Should Match 'CI_VERSION:\s*\$\(CiVersion\)'
+        $blueGreen | Should Match 'BASELINE_VERSION:'
+        ([regex]::Matches($blueGreen, 'Assert-DemoInfo\.ps1[^\r\n]*-ExpectedVersion')).Count | Should Be 4
+        $blueGreen | Should Match '-ExpectedVersionBySha'
+        foreach ($stage in @('Canary10', 'Canary50')) {
+            $start = $canary.IndexOf("- stage: $stage")
+            $end = $canary.IndexOf("`n  - stage:", $start + 1)
+            if ($end -lt 0) { $end = $canary.Length }
+            $section = $canary.Substring($start, $end - $start)
+            $section | Should Match 'templates/verify-ci-artifact\.yml'
+            $section | Should Match 'candidateVersion:\s*\$\(CiVersion\)'
+        }
+        $route | Should Match 'CANDIDATE_VERSION:\s*\$\{\{\s*parameters\.candidateVersion\s*\}\}'
+        $route | Should Match '-ExpectedVersion \$env:CANDIDATE_VERSION'
+        $route | Should Match '-ExpectedVersionBySha'
+        $route | Should Not Match 'canaryInfo\.version'
+    }
+
+    It 'reserves a bounded workflow and cleanup window well inside the job timeout' {
+        $pipeline = Read-PipelineText '09-ci-test-bug-feedback.yml'
+        $helper = Get-Content -Raw (Join-Path $scriptRoot 'Invoke-DemoBugFeedback.ps1')
+        $helper | Should Match '\[ValidateRange\(1,\s*900\)\]\s*\[int\]\s*\$WorkflowTimeoutSeconds\s*=\s*600'
+        $helper | Should Match '\[ValidateRange\(1,\s*300\)\]\s*\[int\]\s*\$CleanupTimeoutSeconds\s*=\s*180'
+        $pipeline | Should Match 'timeoutInMinutes:\s*(\d+)'
+        $minutes = [int]([regex]::Match($pipeline, 'timeoutInMinutes:\s*(\d+)').Groups[1].Value)
+        ($minutes * 60 -ge 900 + 300 + 300) | Should Be $true
+        $helper | Should Match 'Invoke-BoundedProcess\.ps1'
+    }
+
+    It 'terminates a genuinely slow native process at its operation deadline' {
+        $bounded = Join-Path $scriptRoot 'Invoke-BoundedProcess.ps1'
+        $rejected = $false
+        $clock = [Diagnostics.Stopwatch]::StartNew()
+        try {
+            & $bounded -FilePath (Get-Process -Id $PID).Path `
+                -Arguments @('-NoProfile', '-Command', 'Start-Sleep -Seconds 30') -TimeoutMilliseconds 1000
+        }
+        catch { $rejected = $_.Exception.Message -match '(?i)timed out' }
+        $clock.Stop()
+        $rejected | Should Be $true
+        ($clock.Elapsed.TotalSeconds -lt 10) | Should Be $true
+    }
+
+    It 'preserves native stdout and exit status without exposing stderr' {
+        $bounded = Join-Path $scriptRoot 'Invoke-BoundedProcess.ps1'
+        $result = & $bounded -FilePath (Get-Process -Id $PID).Path `
+            -Arguments @('-NoProfile', '-Command', '[Console]::Out.Write("row output"); [Console]::Error.Write("private error"); exit 7') `
+            -TimeoutMilliseconds 10000
+        $result.ExitCode | Should Be 7
+        $result.StandardOutput | Should Be 'row output'
+        ($result.PSObject.Properties.Name -contains 'StandardError') | Should Be $false
+    }
+
+    It 'points AzureCLI at an explicit trusted extension directory with dynamic install disabled' {
+        $pipeline = Read-PipelineText '09-ci-test-bug-feedback.yml'
+        $pipeline | Should Match 'name:\s*azureExtensionDirectory'
+        $pipeline | Should Match 'default:\s*/opt/az400/azure-cli-extensions'
+        $pipeline | Should Match 'AZURE_EXTENSION_DIR:\s*\$\{\{\s*parameters\.azureExtensionDirectory\s*\}\}'
+        $pipeline | Should Match "AZURE_EXTENSION_USE_DYNAMIC_INSTALL:\s*'no'"
     }
 }
 

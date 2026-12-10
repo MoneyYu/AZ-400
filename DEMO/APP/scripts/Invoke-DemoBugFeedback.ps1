@@ -13,7 +13,11 @@ param(
     [ValidateRange(1, 60)] [int] $ReadinessAttempts = 30,
     [ValidateRange(0, 30)] [int] $ReadinessDelaySeconds = 10,
     [ValidateRange(1, 60)] [int] $IngestionAttempts = 30,
-    [ValidateRange(0, 30)] [int] $IngestionDelaySeconds = 10
+    [ValidateRange(0, 30)] [int] $IngestionDelaySeconds = 10,
+    [ValidateRange(1, 900)] [int] $WorkflowTimeoutSeconds = 600,
+    [ValidateRange(1, 300)] [int] $CleanupTimeoutSeconds = 180,
+    [ValidateRange(1, 120)] [int] $CommandTimeoutSeconds = 45,
+    [Parameter(DontShow)] [scriptblock] $AzureCliInvoker
 )
 
 Set-StrictMode -Version Latest
@@ -57,22 +61,81 @@ if ($AppInsightsResourceId -notmatch $insightsPattern) { throw 'Supply the full 
 if ([string]::IsNullOrWhiteSpace($env:AZURE_DEVOPS_EXT_PAT) -or $env:AZURE_DEVOPS_EXT_PAT -match '^\$\(') {
     throw 'System.AccessToken is unavailable; grant the pipeline Build Service permission to create work items.'
 }
+if ([string]::IsNullOrWhiteSpace($env:AZURE_EXTENSION_DIR) -or
+    -not [IO.Path]::IsPathFullyQualified($env:AZURE_EXTENSION_DIR) -or
+    -not (Test-Path -LiteralPath $env:AZURE_EXTENSION_DIR -PathType Container)) {
+    throw 'AZURE_EXTENSION_DIR must name the existing, trusted absolute extension directory.'
+}
 
 $settingName = 'Diagnostics__EnableSimulation'
 $base = $productionUri.GetLeftPart([UriPartial]::Authority)
 $previousDynamicInstall = [Environment]::GetEnvironmentVariable('AZURE_EXTENSION_USE_DYNAMIC_INSTALL', 'Process')
 [Environment]::SetEnvironmentVariable('AZURE_EXTENSION_USE_DYNAMIC_INSTALL', 'no', 'Process')
+$workflowClock = [Diagnostics.Stopwatch]::StartNew()
+$cleanupClock = $null
+$cleanupActive = $false
+$azExecutable = $null
+
+function Get-RemainingMilliseconds {
+    $remaining = if ($cleanupActive) {
+        [long]$CleanupTimeoutSeconds * 1000 - $cleanupClock.ElapsedMilliseconds
+    }
+    else {
+        [long]$WorkflowTimeoutSeconds * 1000 - $workflowClock.ElapsedMilliseconds
+    }
+    if ($remaining -le 0) {
+        $phase = if ($cleanupActive) { 'Cleanup' } else { 'Workflow' }
+        throw "$phase deadline exceeded."
+    }
+    return [int]$remaining
+}
+
+function Get-HttpTimeoutSeconds([int]$MaximumSeconds) {
+    return [Math]::Max(1, [Math]::Min($MaximumSeconds, [Math]::Ceiling((Get-RemainingMilliseconds) / 1000.0)))
+}
+
+function Wait-WithinBudget([int]$Seconds) {
+    if ($Seconds -gt 0) {
+        $delay = [Math]::Min($Seconds * 1000, (Get-RemainingMilliseconds))
+        Start-Sleep -Milliseconds $delay
+    }
+    $null = Get-RemainingMilliseconds
+}
+
+function Invoke-Az([string[]]$Arguments) {
+    $timeout = [Math]::Min($CommandTimeoutSeconds * 1000, (Get-RemainingMilliseconds))
+    if ($AzureCliInvoker) {
+        $commandResult = & $AzureCliInvoker -Arguments $Arguments -TimeoutMilliseconds $timeout
+    }
+    else {
+        $commandResult = & (Join-Path $PSScriptRoot 'Invoke-BoundedProcess.ps1') `
+            -FilePath $azExecutable -Arguments $Arguments -TimeoutMilliseconds $timeout
+    }
+    $null = Get-RemainingMilliseconds
+    if ($null -eq $commandResult -or $commandResult.ExitCode -ne 0) {
+        throw 'Azure CLI command failed; inspect the operation and permissions before retrying.'
+    }
+    return [string]$commandResult.StandardOutput
+}
+
 $result = $null
 try {
+    if (-not $AzureCliInvoker) {
+        $azExecutable = (Get-Command az -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
+    }
     foreach ($extension in @('azure-devops', 'log-analytics')) {
-        & az extension show --name $extension --only-show-errors --output none
-        if ($LASTEXITCODE -ne 0) { throw "Required Azure CLI extension '$extension' is not preinstalled; no setting was changed." }
+        try {
+            Invoke-Az -Arguments @('extension', 'show', '--name', $extension, '--only-show-errors', '--output', 'none') | Out-Null
+        }
+        catch {
+            throw "Required Azure CLI extension '$extension' is unavailable; no setting was changed. $($_.Exception.Message)"
+        }
     }
 
-    $siteJson = & az webapp show --resource-group $ResourceGroup --name $AppName `
-        --query '{id:id,hostNames:hostNames}' --only-show-errors --output json
-    if ($LASTEXITCODE -ne 0 -or -not $siteJson) { throw 'Could not discover the target web app; no setting was changed.' }
-    $site = ($siteJson -join "`n") | ConvertFrom-Json -AsHashtable
+    $siteJson = Invoke-Az -Arguments @('webapp', 'show', '--resource-group', $ResourceGroup, '--name', $AppName,
+        '--query', '{id:id,hostNames:hostNames}', '--only-show-errors', '--output', 'json')
+    if (-not $siteJson) { throw 'Could not discover the target web app; no setting was changed.' }
+    $site = $siteJson | ConvertFrom-Json -AsHashtable
     $sitePattern = '^/subscriptions/[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}/resourceGroups/[A-Za-z0-9_.()\-]+/providers/Microsoft\.Web/sites/[A-Za-z0-9-]+$'
     if ($site['id'] -notmatch $sitePattern -or $productionUri.Host -notin @($site['hostNames'])) {
         throw 'Production URL is not an assigned hostname of the selected web app.'
@@ -80,11 +143,11 @@ try {
     $slotConfigUri = "https://management.azure.com$($site['id'])/config/slotConfigNames?api-version=2022-03-01"
 
     function Get-DiagnosticsSetting {
-        $json = & az webapp config appsettings list --resource-group $ResourceGroup --name $AppName `
-            --query "[?name=='Diagnostics__EnableSimulation'].{name:name,value:value,slotSetting:slotSetting}" `
-            --only-show-errors --output json
-        if ($LASTEXITCODE -ne 0 -or -not $json) { throw 'Could not read the previous diagnostics setting.' }
-        $settings = @(($json -join "`n") | ConvertFrom-Json -AsHashtable)
+        $json = Invoke-Az -Arguments @('webapp', 'config', 'appsettings', 'list', '--resource-group', $ResourceGroup,
+            '--name', $AppName, '--query', "[?name=='Diagnostics__EnableSimulation'].{name:name,value:value,slotSetting:slotSetting}",
+            '--only-show-errors', '--output', 'json')
+        if (-not $json) { throw 'Could not read the previous diagnostics setting.' }
+        $settings = @($json | ConvertFrom-Json -AsHashtable)
         if ($settings.Count -gt 1) { throw 'Diagnostics setting is duplicated.' }
         if ($settings.Count -eq 0) { return [pscustomobject]@{ Exists = $false; Value = $null; Sticky = $false } }
         $setting = $settings[0]
@@ -96,9 +159,9 @@ try {
     }
 
     function Get-SlotConfiguration {
-        $json = & az rest --method get --url $slotConfigUri --only-show-errors --output json
-        if ($LASTEXITCODE -ne 0 -or -not $json) { throw 'Could not inspect deployment slot setting names.' }
-        $configuration = ($json -join "`n") | ConvertFrom-Json -AsHashtable
+        $json = Invoke-Az -Arguments @('rest', '--method', 'get', '--url', $slotConfigUri, '--only-show-errors', '--output', 'json')
+        if (-not $json) { throw 'Could not inspect deployment slot setting names.' }
+        $configuration = $json | ConvertFrom-Json -AsHashtable
         if ($configuration['properties'] -isnot [System.Collections.IDictionary]) {
             throw 'Slot configuration names response was invalid.'
         }
@@ -106,9 +169,8 @@ try {
     }
 
     function Set-DiagnosticsSetting([string] $Value) {
-        & az webapp config appsettings set --resource-group $ResourceGroup --name $AppName `
-            --settings "$settingName=$Value" --only-show-errors --output none
-        if ($LASTEXITCODE -ne 0) { throw 'Could not set the diagnostics app setting.' }
+        Invoke-Az -Arguments @('webapp', 'config', 'appsettings', 'set', '--resource-group', $ResourceGroup,
+            '--name', $AppName, '--settings', "$settingName=$Value", '--only-show-errors', '--output', 'none') | Out-Null
     }
 
     function Restore-StickyName([bool] $WasSticky) {
@@ -118,9 +180,8 @@ try {
         if ($WasSticky -and -not $isSticky) {
             $current['properties']['appSettingNames'] = @($names) + $settingName
             $body = @{ properties = $current['properties'] } | ConvertTo-Json -Depth 30 -Compress
-            & az rest --method put --url $slotConfigUri --headers 'Content-Type=application/json' `
-                --body $body --only-show-errors --output none
-            if ($LASTEXITCODE -ne 0) { throw 'Could not restore the shared sticky-setting name.' }
+            Invoke-Az -Arguments @('rest', '--method', 'put', '--url', $slotConfigUri, '--headers',
+                'Content-Type=application/json', '--body', $body, '--only-show-errors', '--output', 'none') | Out-Null
         }
         elseif (-not $WasSticky -and $isSticky) {
             throw 'The sticky-setting name changed concurrently; manual recovery is required.'
@@ -147,9 +208,12 @@ try {
         $ready = $false
         for ($attempt = 1; $attempt -le $ReadinessAttempts; $attempt++) {
             try {
-                $health = Invoke-WebRequest -Uri "$base/health/ready?x-ms-routing-name=self" -TimeoutSec 20 `
+                $health = Invoke-WebRequest -Uri "$base/health/ready?x-ms-routing-name=self" -TimeoutSec (Get-HttpTimeoutSeconds 20) `
                     -MaximumRedirection 0 -SkipHttpErrorCheck
-                $info = Invoke-RestMethod -Uri "$base/api/info?x-ms-routing-name=self" -TimeoutSec 20 -MaximumRedirection 0
+                $null = Get-RemainingMilliseconds
+                $info = Invoke-RestMethod -Uri "$base/api/info?x-ms-routing-name=self" `
+                    -TimeoutSec (Get-HttpTimeoutSeconds 20) -MaximumRedirection 0
+                $null = Get-RemainingMilliseconds
                 if ($health.StatusCode -eq 200 -and $info.slot -ieq 'production' -and $info.diagnostics.enabled -eq $true) {
                     if ($info.mode.azureMonitor -ne $true) { throw 'Application Insights telemetry is not enabled on production.' }
                     $ready = $true
@@ -157,9 +221,10 @@ try {
                 }
             }
             catch {
+                $null = Get-RemainingMilliseconds
                 if ($_.Exception.Message -like '*telemetry is not enabled*') { throw }
             }
-            if ($attempt -lt $ReadinessAttempts) { Start-Sleep -Seconds $ReadinessDelaySeconds }
+            if ($attempt -lt $ReadinessAttempts) { Wait-WithinBudget $ReadinessDelaySeconds }
         }
         if (-not $ready) { throw 'Production did not become ready with diagnostics enabled.' }
 
@@ -171,7 +236,8 @@ try {
             $headers = @{ traceparent = "00-$traceId-$parentId-01"; 'Cache-Control' = 'no-cache' }
             $response = Invoke-WebRequest -Uri "$base/api/diagnostics/simulate?x-ms-routing-name=self" `
                 -Method Post -Headers $headers -Body '{"fault":"http500","delayMs":0}' `
-                -ContentType 'application/json' -TimeoutSec 30 -MaximumRedirection 0 -SkipHttpErrorCheck
+                -ContentType 'application/json' -TimeoutSec (Get-HttpTimeoutSeconds 30) -MaximumRedirection 0 -SkipHttpErrorCheck
+            $null = Get-RemainingMilliseconds
             if ($response.StatusCode -ne 500) { throw "Controlled request $i returned HTTP $($response.StatusCode), not 500." }
         }
         Write-Host "Confirmed $FaultCount HTTP 500 responses; W3C trace ID: $traceId."
@@ -186,22 +252,29 @@ AppRequests
 "@
         $evidenceCount = -1
         for ($attempt = 1; $attempt -le $IngestionAttempts; $attempt++) {
-            $queryJson = & az monitor log-analytics query --workspace $WorkspaceId --analytics-query $query `
-                --timespan PT1H --only-show-errors --output json
-            if ($LASTEXITCODE -ne 0 -or -not $queryJson) {
+            try {
+                $queryJson = Invoke-Az -Arguments @('monitor', 'log-analytics', 'query', '--workspace', $WorkspaceId,
+                    '--analytics-query', $query, '--timespan', 'PT1H', '--only-show-errors', '--output', 'json')
+            }
+            catch { throw "Live Log Analytics query failed; no Bug was created. $($_.Exception.Message)" }
+            if (-not $queryJson) {
                 throw 'Live Log Analytics query failed; no Bug was created.'
             }
-            $queryResult = ($queryJson -join "`n") | ConvertFrom-Json -AsHashtable -Depth 30
-            $tables = @($queryResult['tables'])
-            if ($tables.Count -ne 1 -or @($tables[0]['columns']).Count -ne 1 -or
-                $tables[0]['columns'][0]['name'] -ne 'evidenceCount' -or @($tables[0]['rows']).Count -ne 1 -or
-                @($tables[0]['rows'][0]).Count -ne 1 -or
-                -not [int]::TryParse([string]$tables[0]['rows'][0][0], [ref]$evidenceCount)) {
+            try { $queryResult = ConvertFrom-Json -InputObject $queryJson -AsHashtable -Depth 30 -NoEnumerate }
+            catch { throw 'Log Analytics returned invalid JSON; no Bug was created.' }
+            if ($queryResult -isnot [array] -or $queryResult.Count -ne 1 -or
+                $queryResult[0] -isnot [System.Collections.IDictionary] -or
+                -not $queryResult[0].Contains('evidenceCount')) {
                 throw 'Log Analytics returned an unexpected evidence result; no Bug was created.'
             }
+            $count = $queryResult[0]['evidenceCount']
+            if (($count -isnot [int] -and $count -isnot [long]) -or $count -lt 0 -or $count -gt [int]::MaxValue) {
+                throw 'Log Analytics returned an invalid evidence count; no Bug was created.'
+            }
+            $evidenceCount = [int]$count
             if ($evidenceCount -eq $FaultCount) { break }
             if ($evidenceCount -gt $FaultCount) { throw 'Live evidence exceeded the expected unique request count.' }
-            if ($attempt -lt $IngestionAttempts) { Start-Sleep -Seconds $IngestionDelaySeconds }
+            if ($attempt -lt $IngestionAttempts) { Wait-WithinBudget $IngestionDelaySeconds }
         }
         if ($evidenceCount -ne $FaultCount) {
             throw "Only $evidenceCount of $FaultCount correlated HTTP 500 requests were ingested; no Bug was created."
@@ -211,13 +284,16 @@ AppRequests
         $description = "<p>Controlled classroom test: $FaultCount confirmed HTTP 500 requests.</p>" +
             "<p>Live evidence: workspace $WorkspaceId, Application Insights $resourceText, AppRequests OperationId <code>$traceId</code>.</p>"
         $title = "Classroom feedback: $FaultCount correlated checkout diagnostics failures"
-        $bugJson = & az boards work-item create --org $OrganizationUrl --project $Project --type Bug `
-            --title $title --description $description --area $AreaPath --iteration $IterationPath `
-            --only-show-errors --output json
-        if ($LASTEXITCODE -ne 0 -or -not $bugJson) {
+        try {
+            $bugJson = Invoke-Az -Arguments @('boards', 'work-item', 'create', '--org', $OrganizationUrl,
+                '--project', $Project, '--type', 'Bug', '--title', $title, '--description', $description,
+                '--area', $AreaPath, '--iteration', $IterationPath, '--only-show-errors', '--output', 'json')
+        }
+        catch { throw "Bug creation failed or timed out; check Boards before retrying. $($_.Exception.Message)" }
+        if (-not $bugJson) {
             throw 'Bug creation failed or returned no result; check Boards before retrying.'
         }
-        $bug = ($bugJson -join "`n") | ConvertFrom-Json -AsHashtable
+        $bug = $bugJson | ConvertFrom-Json -AsHashtable
         $bugId = 0
         if (-not [int]::TryParse([string]$bug['id'], [ref]$bugId) -or $bugId -le 0) {
             throw 'Bug response had no valid ID; check Boards before retrying.'
@@ -226,15 +302,24 @@ AppRequests
         Write-Host ("Created Bug {0}: {1}" -f $bugId, $bugUrl)
         $result = [pscustomobject]@{ BugId = $bugId; Url = $bugUrl; TraceId = $traceId; EvidenceCount = $evidenceCount }
     }
+    catch {
+        if ($_.Exception.Message -match '(?i)timed out|deadline') {
+            Write-Warning 'A timed-out remote change may still complete; manually recheck diagnostics and Boards before retrying.'
+        }
+        throw
+    }
     finally {
         if ($mutationAttempted) {
+            $cleanupClock = [Diagnostics.Stopwatch]::StartNew()
+            $cleanupActive = $true
+            Write-Host "Restoring diagnostics with a separate $CleanupTimeoutSeconds-second cleanup budget."
             try {
                 try {
                     if ($before.Exists) { Set-DiagnosticsSetting $before.Value }
                     else {
-                        & az webapp config appsettings delete --resource-group $ResourceGroup --name $AppName `
-                            --setting-names $settingName --only-show-errors --output none
-                        if ($LASTEXITCODE -ne 0) { throw 'Could not remove the temporary diagnostics setting.' }
+                        Invoke-Az -Arguments @('webapp', 'config', 'appsettings', 'delete', '--resource-group',
+                            $ResourceGroup, '--name', $AppName, '--setting-names', $settingName,
+                            '--only-show-errors', '--output', 'none') | Out-Null
                     }
                 }
                 finally { Restore-StickyName $stickyBefore }
