@@ -62,7 +62,7 @@ flowchart LR
 
 | Demo need | `SimpleWeb` limitation | Northwind OrderOps replacement |
 | --- | --- | --- |
-| Business realism | Welcome page, time, and host name | 12 industrial products, 15 historical orders, invoices, and inspection images |
+| Business realism | Welcome page, time, and host name | 120 industrial products, 240 sample orders, invoices, and inspection images |
 | State and scale | Upload modifies `appsettings.json` at runtime | App-data records live in Table Storage and `App_Data\` local mode |
 | Feature flags | Pipeline prints simulated success messages | Real App Configuration flags visibly change discounts and checkout UI |
 | Observability | Configuration keys are inconsistent | OpenTelemetry metrics, traces, Application Map, Live Metrics, KQL, and alerts |
@@ -78,14 +78,17 @@ flowchart LR
 `DEMO\APP\sample-data\` is the single source of truth for the local application and the Terraform
 data-plane scripts:
 
-- `seed-catalog.json`: 12 industrial component SKUs with price, stock, and reorder information;
-- `seed-orders.json`: 15 historical orders with line items, totals, customers, and attachments;
+- `seed-catalog.json`: 120 industrial component SKUs with price, stock, and reorder information;
+- `seed-orders.json`: 240 sample orders with line items, totals, customers, and attachments;
 - `backlog-seed.json`: 2 Epics, 4 Features, and 10 Stories, including technical debt and a good first
   issue;
 - `attachments\`: 3 fictional invoice PDFs and 3 product-inspection PNGs.
 
 All names, customers, addresses, invoices, identifiers, and order data are fictional and intended
 only for the classroom demonstration.
+The first 12 products and 15 orders remain the original canonical fixtures. The offline
+PowerShell 7 generator and read-only validation commands are documented in
+`DEMO\APP\sample-data\README.md`.
 
 ## Deploying the backup environment
 

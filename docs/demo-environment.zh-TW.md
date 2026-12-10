@@ -61,7 +61,7 @@ flowchart LR
 
 | Demo 需求 | `SimpleWeb` 限制 | Northwind OrderOps 改善 |
 | --- | --- | --- |
-| 商業真實度 | 歡迎頁、時間與 hostname | 12 個工業產品、15 筆歷史訂單、發票與檢驗圖片 |
+| 商業真實度 | 歡迎頁、時間與 hostname | 120 個工業產品、240 筆範例訂單、發票與檢驗圖片 |
 | 狀態與擴充性 | 上傳時修改 `appsettings.json` | 應用資料存於 Table Storage／本機 `App_Data\` |
 | Feature Flags | Pipeline 只輸出模擬成功訊息 | App Configuration 真實改變折扣與結帳 UI |
 | Observability | 設定鍵不一致 | OpenTelemetry、Application Map、Live Metrics、KQL 與 Alert |
@@ -76,13 +76,15 @@ flowchart LR
 
 `DEMO\APP\sample-data\` 是本機應用程式與 Terraform data-plane scripts 的唯一資料來源：
 
-- `seed-catalog.json`：12 筆工業零件 SKU（價格、庫存、再訂購點）；
-- `seed-orders.json`：15 筆歷史訂單（明細、總額、客戶、附件）；
+- `seed-catalog.json`：120 筆工業零件 SKU（價格、庫存、再訂購點）；
+- `seed-orders.json`：240 筆範例訂單（明細、總額、客戶、附件）；
 - `backlog-seed.json`：2 個 Epics、4 個 Features、10 個 Stories，含 technical debt 與 good first
   issue；
 - `attachments\`：3 份虛構 PDF 發票與 3 張零件檢驗 PNG。
 
 所有姓名、公司、地址、發票編號與訂單內容皆為虛構，僅供課堂使用。
+前 12 筆商品及 15 筆訂單保留原始標準資料。離線 PowerShell 7 產生器與唯讀驗證
+指令見 `DEMO\APP\sample-data\README.zh-TW.md`。
 
 ## 建立備援環境
 

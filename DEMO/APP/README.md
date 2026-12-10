@@ -10,7 +10,7 @@ CI/CD, release strategies, IaC, security checks, package management, and continu
 
 - a .NET 10 MVC and REST application;
 - a separately packable `Northwind.Pricing` NuGet project;
-- 12 products and 15 historical orders;
+- 120 products and 240 sample orders, including the original 12 products and 15 orders;
 - three fictional invoice PDFs and three inspection PNGs;
 - local-file mode for quick classroom use;
 - Azure Table/Blob, App Configuration, Key Vault, and Application Insights integrations;
@@ -42,8 +42,8 @@ during the session are written under `DEMO\APP\App_Data\`.
 Open the launch URL shown by `dotnet run`, then verify:
 
 - `/` for the dashboard;
-- `/Catalog` for the 12-product catalog;
-- `/Orders` for historical and newly created orders;
+- `/Catalog` for the 120-product catalog;
+- `/Orders` for sample and newly created orders;
 - `/Attachments` for invoice/inspection previews;
 - `/Flags` for live flag state;
 - `/KeyVault` for demo-secret metadata;

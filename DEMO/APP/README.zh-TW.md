@@ -10,7 +10,7 @@ Feedback 都能在同一商業情境中串起來。
 
 - .NET 10 MVC 與 REST API；
 - 可獨立打包的 `Northwind.Pricing` NuGet project；
-- 12 筆商品、15 筆歷史訂單；
+- 120 筆商品、240 筆範例訂單，包含原有的 12 筆商品與 15 筆訂單；
 - 3 份虛構 PDF 發票與 3 張檢驗 PNG；
 - 可快速上課使用的本機檔案模式；
 - Azure Table/Blob、App Configuration、Key Vault、Application Insights 整合；
@@ -42,8 +42,8 @@ dotnet run --project .\src\Northwind.OrderOps.Web\Northwind.OrderOps.Web.csproj
 開啟 `dotnet run` 顯示的 URL，確認：
 
 - `/` Dashboard；
-- `/Catalog` 12 筆商品；
-- `/Orders` 歷史及新訂單；
+- `/Catalog` 120 筆商品；
+- `/Orders` 範例及新訂單；
 - `/Attachments` 發票／檢驗附件；
 - `/Flags` 即時旗標狀態；
 - `/KeyVault` Demo secret metadata；

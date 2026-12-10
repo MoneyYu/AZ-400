@@ -3,6 +3,14 @@
 ###############################################################################
 * text=auto
 
+# Generated datasets use LF so checkout does not change deterministic bytes.
+DEMO/APP/sample-data/seed-catalog.json text eol=lf
+DEMO/APP/sample-data/seed-orders.json text eol=lf
+DEMO/ADO-AUTOMATION/data/ado-backlog-*.json text eol=lf
+DEMO/ESHOP/sample-data/catalog.json text eol=lf
+DEMO/ESHOP/sample-data/orders.json text eol=lf
+DEMO/ESHOP/sample-data/reviews.json text eol=lf
+
 *.png binary
 *.jpg binary
 *.jpeg binary
