@@ -27,6 +27,76 @@ function Read-JsonArray {
     return ,@(Get-Content -LiteralPath $Path -Raw -Encoding utf8 | ConvertFrom-Json)
 }
 
+function Read-JsonDataset {
+    param([string]$Path)
+
+    if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) {
+        throw "Dataset file not found: $Path"
+    }
+    $json = [IO.File]::ReadAllText($Path, [Text.Encoding]::UTF8)
+    $document = [System.Text.Json.JsonDocument]::Parse($json, [System.Text.Json.JsonDocumentOptions]::new())
+    try {
+        if ($document.RootElement.ValueKind -ne [System.Text.Json.JsonValueKind]::Array) {
+            throw "Dataset must be a JSON array: $Path"
+        }
+        return [pscustomobject]@{
+            Items = @($json | ConvertFrom-Json)
+            Json = $document.RootElement.Clone()
+        }
+    }
+    finally {
+        $document.Dispose()
+    }
+}
+
+function Get-JsonNumberIdentity {
+    param([string]$Number)
+
+    # Normalize the token without floating-point conversion, including exponents and trailing zeroes.
+    $match = [regex]::Match($Number, '^(-?)([0-9]+)(?:\.([0-9]+))?(?:[eE]([+-]?[0-9]+))?$')
+    if (-not $match.Success) { throw "Invalid JSON number '$Number'." }
+    $digits = ($match.Groups[2].Value + $match.Groups[3].Value).TrimStart('0')
+    if ($digits.Length -eq 0) { return '0' }
+    $significant = $digits.TrimEnd('0')
+    [System.Numerics.BigInteger]$power = 0
+    if ($match.Groups[4].Success) {
+        $power = [System.Numerics.BigInteger]::Parse($match.Groups[4].Value, [Globalization.CultureInfo]::InvariantCulture)
+    }
+    $power += $digits.Length - $significant.Length - $match.Groups[3].Length
+    return "$($match.Groups[1].Value)${significant}e$($power.ToString([Globalization.CultureInfo]::InvariantCulture))"
+}
+
+function Get-JsonDecimal {
+    param([System.Text.Json.JsonElement]$Element, [string]$Context)
+
+    [decimal]$value = 0
+    if ($Element.ValueKind -ne [System.Text.Json.JsonValueKind]::Number -or
+        -not $Element.TryGetDecimal([ref]$value)) {
+        throw "$Context must be a non-null JSON number in the decimal range."
+    }
+    $roundTrip = $value.ToString('G29', [Globalization.CultureInfo]::InvariantCulture)
+    if ((Get-JsonNumberIdentity $Element.GetRawText()) -cne (Get-JsonNumberIdentity $roundTrip)) {
+        throw "$Context exceeds exact decimal precision."
+    }
+    return $value
+}
+
+function Get-JsonInt32 {
+    param(
+        [System.Text.Json.JsonElement]$Element,
+        [string]$Context,
+        [int]$Minimum = [int]::MinValue,
+        [int]$Maximum = [int]::MaxValue
+    )
+
+    [int]$value = 0
+    if ($Element.ValueKind -ne [System.Text.Json.JsonValueKind]::Number -or
+        -not $Element.TryGetInt32([ref]$value) -or $value -lt $Minimum -or $value -gt $Maximum) {
+        throw "$Context must be a JSON integer between $Minimum and $Maximum."
+    }
+    return $value
+}
+
 function Write-JsonArray {
     param([string]$Path, [object[]]$Items)
 
@@ -171,7 +241,7 @@ function New-Orders {
         else { 0 }
         [decimal]$tax = [Math]::Round(($subtotal - $discount) * [decimal]0.0825, 2, [MidpointRounding]::AwayFromZero)
         $date = [datetime]::new(2026, 1, 1).AddDays(($number * 7) % 365).ToString('yyyy-MM-dd', [Globalization.CultureInfo]::InvariantCulture)
-        $id = if ($isNorthwind) { 'ORD-NW-2026-{0:D4}' -f ($number + 200) } else { 'ORD-ESH-2026-{0:D4}' -f $number }
+        $id = if ($isNorthwind) { 'ORD-NW-SEED-{0:D4}' -f $number } else { 'ORD-ESH-2026-{0:D4}' -f $number }
         $order = [ordered]@{
             id = $id
             orderDate = $date
@@ -426,8 +496,20 @@ function New-Backlog {
                 1 { "Handle incomplete records in $($definition.Theme)" }
                 2 { "Recover $($definition.Theme) after a failed retry" }
             }
-            $description = "A defect in $($definition.Theme) can interrupt $audience; reproduce the condition and verify the correction."
-            $acceptance = @("Reproduce and correct the $($definition.Theme) failure.", 'Add a regression check and record the affected workflow.')
+            $description, $acceptance = switch ($j) {
+                0 {
+                    "Reproduce overlapping updates to $($definition.Theme) from the same starting state; a later save can overwrite a committed change for $audience.",
+                    @("A stale $($definition.Theme) update is rejected or merged without losing the first committed change.", 'Regression checks cover overlapping updates and the affected workflow.')
+                }
+                1 {
+                    "Reproduce an incomplete $($definition.Theme) record by submitting it with a required field missing; $audience can otherwise see a partial result.",
+                    @("The $($definition.Theme) workflow rejects the incomplete record with an actionable validation error.", 'No partial update is saved, and a regression check covers the missing field.')
+                }
+                2 {
+                    "Reproduce a failed $($definition.Theme) operation and retry it; $audience can otherwise see duplicate or inconsistent results.",
+                    @("The $($definition.Theme) retry completes at most once without duplicate effects.", 'A regression check covers a failed attempt and a safe retry or recovery.')
+                }
+            }
             $parentId = $meta.Item.id
             $sprint = [int]($meta.Item.iterationPath -replace '^Sprint ', '')
             if ($id -eq 'HERO-HOTFIX') {
@@ -524,14 +606,44 @@ function Get-UniqueValues {
     return ,$values
 }
 
-function Assert-Prefix {
-    param([object[]]$Actual, [object[]]$Baseline, [string]$Context)
+function Test-JsonEquivalent {
+    param([System.Text.Json.JsonElement]$Actual, [System.Text.Json.JsonElement]$Expected)
 
-    if ($Actual.Count -lt $Baseline.Count) { throw "$Context count is smaller than the canonical baseline." }
-    for ($i = 0; $i -lt $Baseline.Count; $i++) {
-        $expectedJson = ConvertTo-Json -InputObject $Baseline[$i] -Depth 40 -Compress
-        $actualJson = ConvertTo-Json -InputObject $Actual[$i] -Depth 40 -Compress
-        if ($actualJson -cne $expectedJson) { throw "$Context canonical prefix differs at index $i." }
+    if ($Actual.ValueKind -ne $Expected.ValueKind) { return $false }
+    switch ($Expected.ValueKind.ToString()) {
+        'Object' {
+            $properties = @($Expected.EnumerateObject())
+            if (@($Actual.EnumerateObject()).Count -ne $properties.Count) { return $false }
+            foreach ($property in $properties) {
+                $value = [System.Text.Json.JsonElement]::new()
+                if (-not $Actual.TryGetProperty($property.Name, [ref]$value) -or
+                    -not (Test-JsonEquivalent $value $property.Value)) { return $false }
+            }
+            return $true
+        }
+        'Array' {
+            if ($Actual.GetArrayLength() -ne $Expected.GetArrayLength()) { return $false }
+            for ($i = 0; $i -lt $Expected.GetArrayLength(); $i++) {
+                if (-not (Test-JsonEquivalent $Actual[$i] $Expected[$i])) { return $false }
+            }
+            return $true
+        }
+        'String' { return $Actual.GetString() -ceq $Expected.GetString() }
+        'Number' { return (Get-JsonNumberIdentity $Actual.GetRawText()) -ceq (Get-JsonNumberIdentity $Expected.GetRawText()) }
+        default { return $true }
+    }
+}
+
+function Assert-Prefix {
+    param([System.Text.Json.JsonElement]$Actual, [System.Text.Json.JsonElement]$Baseline, [string]$Context)
+
+    if ($Actual.GetArrayLength() -lt $Baseline.GetArrayLength()) {
+        throw "$Context count is smaller than the canonical baseline."
+    }
+    for ($i = 0; $i -lt $Baseline.GetArrayLength(); $i++) {
+        if (-not (Test-JsonEquivalent $Actual[$i] $Baseline[$i])) {
+            throw "$Context canonical prefix differs at index $i."
+        }
     }
 }
 
@@ -546,7 +658,7 @@ function Test-NorthwindAttachment {
 }
 
 function Test-Catalog {
-    param([object[]]$Catalog, [string]$ScenarioName)
+    param([object[]]$Catalog, [string]$ScenarioName, [System.Text.Json.JsonElement]$Json)
 
     Assert-Count $Catalog 120 "$ScenarioName catalog"
     $null = Get-UniqueValues $Catalog 'id' "$ScenarioName catalog"
@@ -563,9 +675,13 @@ function Test-Catalog {
     for ($i = 0; $i -lt $Catalog.Count; $i++) {
         $item = $Catalog[$i]
         Assert-Fields $item $fields "$ScenarioName catalog row $i"
+        $jsonItem = $Json[$i]
+        $price = Get-JsonDecimal ($jsonItem.GetProperty('unitPrice')) "$ScenarioName catalog row $i unitPrice"
+        $null = Get-JsonInt32 ($jsonItem.GetProperty('stockOnHand')) "$ScenarioName catalog row $i stockOnHand" 0
+        $null = Get-JsonInt32 ($jsonItem.GetProperty('reorderPoint')) "$ScenarioName catalog row $i reorderPoint" 0
+        $null = Get-JsonInt32 ($jsonItem.GetProperty('leadTimeDays')) "$ScenarioName catalog row $i leadTimeDays" 0
         if ([string]::IsNullOrWhiteSpace([string]$item.name) -or [string]::IsNullOrWhiteSpace([string]$item.description) -or
-            [decimal]$item.unitPrice -lt 0 -or [int]$item.stockOnHand -lt 0 -or [int]$item.reorderPoint -lt 0 -or
-            [int]$item.leadTimeDays -lt 0) {
+            $price -lt 0) {
             throw "$ScenarioName catalog row $i has invalid product data."
         }
         [void]$categories.Add([string]$item.category)
@@ -598,40 +714,69 @@ function Test-Catalog {
 }
 
 function Test-Orders {
-    param([object[]]$Orders, [Collections.Generic.HashSet[string]]$Skus, [string]$ScenarioName, [int]$ExpectedCount)
+    param(
+        [object[]]$Orders,
+        [Collections.Generic.HashSet[string]]$Skus,
+        [string]$ScenarioName,
+        [int]$ExpectedCount,
+        [System.Text.Json.JsonElement]$Json,
+        [int]$CanonicalCount = 0
+    )
 
     Assert-Count $Orders $ExpectedCount "$ScenarioName order"
     $null = Get-UniqueValues $Orders 'id' "$ScenarioName order"
     $fields = @('id', 'orderDate', 'customerName', 'status', 'contact', 'shippingAddress', 'lineItems', 'subtotal', 'discount', 'tax', 'total')
     $statuses = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
     $variants = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
-    foreach ($order in $Orders) {
+    for ($i = 0; $i -lt $Orders.Count; $i++) {
+        $order = $Orders[$i]
         Assert-Fields $order $fields "$ScenarioName order"
+        if ($ScenarioName -eq 'NorthwindOrderOps' -and $i -ge $CanonicalCount -and
+            $order.id -cne ('ORD-NW-SEED-{0:D4}' -f ($i - $CanonicalCount + 1))) {
+            throw "Northwind generated order ID at index $i is outside the reserved seed namespace."
+        }
+        $jsonOrder = $Json[$i]
         Assert-Fields $order.contact @('name', 'email', 'phone') "Order $($order.id) contact"
         Assert-Fields $order.shippingAddress @('line1', 'city', 'state', 'postalCode', 'country') "Order $($order.id) shipping address"
         if ([string]$order.contact.email -notmatch '\.example$') { throw "Order $($order.id) has a non-example email address." }
         if (@($order.lineItems).Count -eq 0) { throw "Order $($order.id) line count is zero." }
         [void]$statuses.Add([string]$order.status)
         [decimal]$subtotal = 0
-        foreach ($line in $order.lineItems) {
+        $jsonLines = $jsonOrder.GetProperty('lineItems')
+        for ($j = 0; $j -lt $order.lineItems.Count; $j++) {
+            $line = $order.lineItems[$j]
             Assert-Fields $line @('sku', 'quantity', 'unitPrice', 'lineTotal') "Order $($order.id) line"
             if (-not $Skus.Contains([string]$line.sku)) { throw "Order $($order.id) references unknown SKU '$($line.sku)'." }
-            [decimal]$quantity = $line.quantity
-            [decimal]$unitPrice = $line.unitPrice
-            [decimal]$lineTotal = $line.lineTotal
-            if ($quantity -le 0 -or $quantity -ne [Math]::Truncate($quantity) -or
-                $unitPrice -lt 0 -or $lineTotal -ne $quantity * $unitPrice) {
+            $jsonLine = $jsonLines[$j]
+            $quantity = Get-JsonInt32 ($jsonLine.GetProperty('quantity')) "Order $($order.id) line quantity" 1
+            $unitPrice = Get-JsonDecimal ($jsonLine.GetProperty('unitPrice')) "Order $($order.id) line unitPrice"
+            $lineTotal = Get-JsonDecimal ($jsonLine.GetProperty('lineTotal')) "Order $($order.id) line lineTotal"
+            if ($unitPrice -lt 0 -or $lineTotal -ne $quantity * $unitPrice) {
                 throw "Order $($order.id) has invalid line arithmetic for SKU '$($line.sku)'."
+            }
+            foreach ($property in $jsonLine.EnumerateObject()) {
+                $field = $property.Name
+                if ($field -in @('discountPercent', 'discountAmount') -and
+                    $property.Value.ValueKind -ne [System.Text.Json.JsonValueKind]::Null) {
+                    $value = Get-JsonDecimal $property.Value "Order $($order.id) line $field"
+                    $maximum = if ($field -eq 'discountPercent') { [decimal]100 } else { $lineTotal }
+                    if ($value -lt 0 -or $value -gt $maximum) {
+                        throw "Order $($order.id) line $field is outside the valid range."
+                    }
+                }
             }
             $subtotal += $lineTotal
         }
-        [decimal]$discount = $order.discount
-        if ($subtotal -ne [decimal]$order.subtotal -or $discount -lt 0 -or $discount -gt $subtotal) {
+        $orderSubtotal = Get-JsonDecimal ($jsonOrder.GetProperty('subtotal')) "Order $($order.id) subtotal"
+        $discount = Get-JsonDecimal ($jsonOrder.GetProperty('discount')) "Order $($order.id) discount"
+        $tax = Get-JsonDecimal ($jsonOrder.GetProperty('tax')) "Order $($order.id) tax"
+        $total = Get-JsonDecimal ($jsonOrder.GetProperty('total')) "Order $($order.id) total"
+        if ($subtotal -ne $orderSubtotal -or $discount -lt 0 -or $discount -gt $subtotal) {
             throw "Order $($order.id) has invalid subtotal or discount arithmetic."
         }
         [decimal]$expectedTax = [Math]::Round(($subtotal - $discount) * [decimal]0.0825, 2, [MidpointRounding]::AwayFromZero)
-        if ([decimal]$order.tax -ne $expectedTax) { throw "Order $($order.id) has incorrect tax." }
-        if ([decimal]$order.total -ne $subtotal - $discount + $expectedTax) {
+        if ($tax -ne $expectedTax) { throw "Order $($order.id) has incorrect tax." }
+        if ($total -ne $subtotal - $discount + $expectedTax) {
             throw "Order $($order.id) has incorrect total arithmetic."
         }
         if ($ScenarioName -eq 'ContosoEShop') {
@@ -655,16 +800,19 @@ function Test-Orders {
 }
 
 function Test-Reviews {
-    param([object[]]$Reviews, [Collections.Generic.HashSet[string]]$Skus)
+    param([object[]]$Reviews, [Collections.Generic.HashSet[string]]$Skus, [System.Text.Json.JsonElement]$Json)
 
     Assert-Count $Reviews 300 'eShop review'
     $null = Get-UniqueValues $Reviews 'id' 'eShop review'
     $fields = @('id', 'productSku', 'reviewerName', 'rating', 'title', 'body', 'reviewDate', 'verifiedPurchase', 'helpfulVotes')
-    foreach ($review in $Reviews) {
+    for ($i = 0; $i -lt $Reviews.Count; $i++) {
+        $review = $Reviews[$i]
         Assert-Fields $review $fields 'eShop review'
         if (-not $Skus.Contains([string]$review.productSku)) { throw "Review $($review.id) references unknown SKU '$($review.productSku)'." }
-        if ([int]$review.rating -lt 1 -or [int]$review.rating -gt 5 -or [int]$review.helpfulVotes -lt 0 -or
-            [string]::IsNullOrWhiteSpace([string]$review.reviewerName) -or [string]::IsNullOrWhiteSpace([string]$review.title) -or
+        $jsonReview = $Json[$i]
+        $null = Get-JsonInt32 ($jsonReview.GetProperty('rating')) "Review $($review.id) rating" 1 5
+        $null = Get-JsonInt32 ($jsonReview.GetProperty('helpfulVotes')) "Review $($review.id) helpfulVotes" 0
+        if ([string]::IsNullOrWhiteSpace([string]$review.reviewerName) -or [string]::IsNullOrWhiteSpace([string]$review.title) -or
             [string]::IsNullOrWhiteSpace([string]$review.body)) {
             throw "Review $($review.id) has invalid content."
         }
@@ -672,7 +820,7 @@ function Test-Reviews {
 }
 
 function Test-Backlog {
-    param([object[]]$Items, [string]$ScenarioName)
+    param([object[]]$Items, [string]$ScenarioName, [System.Text.Json.JsonElement]$Json)
 
     Assert-Count $Items 300 "$ScenarioName backlog"
     $null = Get-UniqueValues $Items 'id' "$ScenarioName backlog"
@@ -687,9 +835,16 @@ function Test-Backlog {
         $byId[[string]$item.id] = $item
     }
     $counts = @{ Epic = 0; Feature = 0; Story = 0; Task = 0; Bug = 0; CrossCutting = 0 }
-    foreach ($item in $Items) {
+    for ($i = 0; $i -lt $Items.Count; $i++) {
+        $item = $Items[$i]
         if ($item.type -notin @('Epic', 'Feature', 'Story', 'Task', 'Bug')) {
             throw "Backlog item $($item.id) has invalid type '$($item.type)'."
+        }
+        $jsonItem = $Json[$i]
+        $null = Get-JsonInt32 ($jsonItem.GetProperty('priority')) "Backlog item $($item.id) priority" 1 4
+        $storyPoints = $jsonItem.GetProperty('storyPoints')
+        if ($storyPoints.ValueKind -ne [System.Text.Json.JsonValueKind]::Null -or $item.type -eq 'Story') {
+            $null = Get-JsonInt32 $storyPoints "Backlog item $($item.id) storyPoints" 0
         }
         $isCrossCutting = 'cross-cutting' -in $item.labels
         if ($isCrossCutting) {
@@ -765,30 +920,30 @@ function Test-Backlog {
 }
 
 function Test-NorthwindDataset {
-    $baselineCatalog = Read-JsonArray $canonicalCatalogPath
-    $baselineOrders = Read-JsonArray $canonicalOrdersPath
-    $catalog = Read-JsonArray (Join-Path $northwindData 'seed-catalog.json')
-    $orders = Read-JsonArray (Join-Path $northwindData 'seed-orders.json')
-    $backlog = Read-JsonArray (Join-Path $automationData 'ado-backlog-northwind.json')
-    Assert-Count $baselineCatalog 12 'Canonical Northwind catalog'
-    Assert-Count $baselineOrders 15 'Canonical Northwind order'
-    Assert-Prefix $catalog $baselineCatalog 'Northwind catalog'
-    Assert-Prefix $orders $baselineOrders 'Northwind order'
-    $skus = Test-Catalog $catalog 'NorthwindOrderOps'
-    Test-Orders $orders $skus 'NorthwindOrderOps' 240
-    Test-Backlog $backlog 'NorthwindOrderOps'
+    $baselineCatalog = Read-JsonDataset $canonicalCatalogPath
+    $baselineOrders = Read-JsonDataset $canonicalOrdersPath
+    $catalog = Read-JsonDataset (Join-Path $northwindData 'seed-catalog.json')
+    $orders = Read-JsonDataset (Join-Path $northwindData 'seed-orders.json')
+    $backlog = Read-JsonDataset (Join-Path $automationData 'ado-backlog-northwind.json')
+    Assert-Count $baselineCatalog.Items 12 'Canonical Northwind catalog'
+    Assert-Count $baselineOrders.Items 15 'Canonical Northwind order'
+    Assert-Prefix $catalog.Json $baselineCatalog.Json 'Northwind catalog'
+    Assert-Prefix $orders.Json $baselineOrders.Json 'Northwind order'
+    $skus = Test-Catalog $catalog.Items 'NorthwindOrderOps' $catalog.Json
+    Test-Orders $orders.Items $skus 'NorthwindOrderOps' 240 $orders.Json $baselineOrders.Items.Count
+    Test-Backlog $backlog.Items 'NorthwindOrderOps' $backlog.Json
     Write-Host 'Validated NorthwindOrderOps: 120 catalog items, 240 orders, 300 backlog items.'
 }
 
 function Test-EShopDataset {
-    $catalog = Read-JsonArray (Join-Path $eshopData 'catalog.json')
-    $orders = Read-JsonArray (Join-Path $eshopData 'orders.json')
-    $reviews = Read-JsonArray (Join-Path $eshopData 'reviews.json')
-    $backlog = Read-JsonArray (Join-Path $automationData 'ado-backlog-eshop.json')
-    $skus = Test-Catalog $catalog 'ContosoEShop'
-    Test-Orders $orders $skus 'ContosoEShop' 250
-    Test-Reviews $reviews $skus
-    Test-Backlog $backlog 'ContosoEShop'
+    $catalog = Read-JsonDataset (Join-Path $eshopData 'catalog.json')
+    $orders = Read-JsonDataset (Join-Path $eshopData 'orders.json')
+    $reviews = Read-JsonDataset (Join-Path $eshopData 'reviews.json')
+    $backlog = Read-JsonDataset (Join-Path $automationData 'ado-backlog-eshop.json')
+    $skus = Test-Catalog $catalog.Items 'ContosoEShop' $catalog.Json
+    Test-Orders $orders.Items $skus 'ContosoEShop' 250 $orders.Json
+    Test-Reviews $reviews.Items $skus $reviews.Json
+    Test-Backlog $backlog.Items 'ContosoEShop' $backlog.Json
     Write-Host 'Validated ContosoEShop: 120 products, 250 orders, 300 reviews, 300 backlog items.'
 }
 

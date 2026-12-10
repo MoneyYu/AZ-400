@@ -17,8 +17,11 @@ identical bytes whether generated separately or together. As with seeded
 `System.Random`, distinct signed seeds such as `1` and `-1` can share a
 sequence. Generation overwrites the selected scenario's files. `-ValidateOnly`
 reads the selected files without writing and fails on invalid counts, links, or
-monetary totals. For Northwind it also checks the referenced invoice and
-catalog image assets.
+monetary totals. Required amounts must be non-null JSON numbers exactly
+representable by `.NET decimal`; optional line discounts may be null. Integer
+fields must be JSON integer literals in the applicable 32-bit range.
+`storyPoints` may be null for non-story items. For Northwind it also checks
+the referenced invoice and catalog image assets.
 
 | Output | Count |
 | --- | ---: |
@@ -32,7 +35,9 @@ catalog image assets.
 
 The Northwind canonical snapshots in `data\canonical-northwind-*.json` are
 the unmodified original 12 catalog rows and 15 orders; the generator uses them
-as prefixes, preserving persona customers and invoice links. Each backlog
-contains 5 Epics, 15 Features, 60 core Stories, 160 core Tasks, 45 Bugs, and
-15 cross-cutting Stories or Tasks. The eShop placeholder image is supplied by
-the future web application, not this dataset task.
+as prefixes, preserving persona customers and invoice links. New Northwind
+fixture orders use `ORD-NW-SEED-0001` through `ORD-NW-SEED-0225`, a namespace
+the app's year/sequence order generator does not issue. Each backlog contains
+5 Epics, 15 Features, 60 core Stories, 160 core Tasks, 45 Bugs, and 15
+cross-cutting Stories or Tasks. The eShop placeholder image is supplied by the
+future web application, not this dataset task.

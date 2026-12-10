@@ -14,7 +14,8 @@ public static partial class OrderIds
     public static string Format(int year, int sequence) => $"{Prefix}{year}-{sequence:D4}";
 
     /// <summary>The stored spelling of <paramref name="id"/>: ids are upper case, but table keys are case sensitive and people type URLs.</summary>
-    public static string Canonical(string id) => IdPattern().IsMatch(id) ? id.ToUpperInvariant() : id;
+    public static string Canonical(string id) =>
+        IdPattern().IsMatch(id) || SeedIdPattern().IsMatch(id) ? id.ToUpperInvariant() : id;
 
     /// <summary>The next free id for <paramref name="year"/>: one more than the highest running number already used that year.</summary>
     public static string Next(IEnumerable<string> existingIds, int year)
@@ -36,4 +37,7 @@ public static partial class OrderIds
 
     [GeneratedRegex(@"^ORD-NW-(?<year>\d{4})-(?<seq>\d{1,9})$", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase)]
     private static partial Regex IdPattern();
+
+    [GeneratedRegex(@"^ORD-NW-SEED-[0-9]{4}$", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase)]
+    private static partial Regex SeedIdPattern();
 }

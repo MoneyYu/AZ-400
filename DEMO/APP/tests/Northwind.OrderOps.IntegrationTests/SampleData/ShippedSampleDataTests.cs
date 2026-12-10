@@ -1,5 +1,7 @@
+using System.Text.Json.Nodes;
 using Northwind.OrderOps.Web.Features;
 using Northwind.OrderOps.Web.Models;
+using Northwind.OrderOps.Web.Services;
 using static Northwind.OrderOps.IntegrationTests.Support.SampleFiles;
 
 namespace Northwind.OrderOps.IntegrationTests.SampleData;
@@ -47,6 +49,69 @@ public class ShippedSampleDataTests(ShippedData data) : IClassFixture<ShippedDat
                 (Text(order, "customerName"), Text(order, "status"), Number(order, "total"), Lines(order).Length),
                 (Text(served, "customerName"), Text(served, "status"), Number(served, "total"), Lines(served).Length));
         }
+    }
+
+    [Fact]
+    public async Task A_reused_store_keeps_existing_orders_and_generated_seed_orders_consistent()
+    {
+        await using var factory = new OrderOpsFactory(new FactoryOptions { RealSampleData = true });
+        var seeds = Seed("seed-orders.json");
+        string[] oldIds = ["ORD-NW-2026-0201", "ORD-NW-2026-0425"];
+        var directory = Directory.CreateDirectory(Path.Combine(factory.DataFolder, "orders")).FullName;
+        foreach (var id in oldIds)
+        {
+            var oldOrder = JsonNode.Parse(Fixtures.OrdersJson)![0]!.AsObject();
+            oldOrder["id"] = id;
+            oldOrder["customerName"] = $"Existing customer {id}";
+            await File.WriteAllTextAsync(Path.Combine(directory, id + ".json"), oldOrder.ToJsonString());
+        }
+
+        using var client = factory.CreateAppClient();
+        using var listResponse = await client.GetAsync("/api/orders");
+        Assert.Equal(HttpStatusCode.OK, listResponse.StatusCode);
+        var listed = (await listResponse.JsonAsync()).EnumerateArray().ToArray();
+        Assert.Equal(seeds.Length + oldIds.Length, listed.Length);
+        var byId = listed.ToDictionary(order => Text(order, "id"), StringComparer.OrdinalIgnoreCase);
+
+        var generatedIds = seeds.Skip(15).Select(order => Text(order, "id")).ToArray();
+        Assert.Equal(225, generatedIds.Length);
+        Assert.All(generatedIds, id =>
+        {
+            Assert.StartsWith("ORD-NW-SEED-", id);
+            Assert.True(OrderIds.IsValid(id), id);
+            Assert.Equal(id, OrderIds.Canonical(id.ToLowerInvariant()));
+        });
+        Assert.Empty(generatedIds.Intersect(Enumerable.Range(201, 225).Select(number => OrderIds.Format(2026, number)), StringComparer.OrdinalIgnoreCase));
+
+        foreach (var seed in seeds)
+        {
+            var id = Text(seed, "id");
+            Assert.True(byId.TryGetValue(id, out var fromList), id);
+            using var response = await client.GetAsync("/api/orders/" + id);
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+            var detail = await response.JsonAsync();
+            Assert.Equal((Text(seed, "customerName"), Number(seed, "total")), (Text(fromList, "customerName"), Number(fromList, "total")));
+            Assert.Equal((Text(seed, "customerName"), Number(seed, "total")), (Text(detail, "customerName"), Number(detail, "total")));
+        }
+
+        foreach (var id in oldIds)
+        {
+            using var response = await client.GetAsync("/api/orders/" + id);
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+            var detail = await response.JsonAsync();
+            Assert.Equal($"Existing customer {id}", Text(byId[id], "customerName"));
+            Assert.Equal($"Existing customer {id}", Text(detail, "customerName"));
+        }
+
+        Assert.Equal("ORD-NW-2026-0426", OrderIds.Next(byId.Keys, 2026));
+        using var createdResponse = await client.PostAsJsonAsync("/api/orders", new
+        {
+            customer = "A new fictional buyer",
+            sku = Text(Lines(seeds[0])[0], "sku"),
+            quantity = 1,
+        });
+        Assert.Equal(HttpStatusCode.Created, createdResponse.StatusCode);
+        Assert.Equal("ORD-NW-2026-0426", Text(await createdResponse.JsonAsync(), "id"));
     }
 
     [Fact]

@@ -5525,7 +5525,7 @@
     "type": "Bug",
     "id": "BUG-001",
     "title": "Prevent lost updates in industrial catalog synchronization",
-    "description": "A defect in industrial catalog synchronization can interrupt industrial purchasing and operations teams; reproduce the condition and verify the correction.",
+    "description": "Reproduce overlapping updates to industrial catalog synchronization from the same starting state; a later save can overwrite a committed change for industrial purchasing and operations teams.",
     "parentId": "STORY-001",
     "labels": [
       "az400-demo",
@@ -5539,8 +5539,8 @@
     "areaPath": "Platform",
     "iterationPath": "Sprint 1",
     "acceptanceCriteria": [
-      "Reproduce and correct the industrial catalog synchronization failure.",
-      "Add a regression check and record the affected workflow."
+      "A stale industrial catalog synchronization update is rejected or merged without losing the first committed change.",
+      "Regression checks cover overlapping updates and the affected workflow."
     ],
     "linkedDemoPath": "DEMO\\APP\\sample-data\\seed-catalog.json"
   },
@@ -5548,7 +5548,7 @@
     "type": "Bug",
     "id": "BUG-002",
     "title": "Handle incomplete records in industrial catalog synchronization",
-    "description": "A defect in industrial catalog synchronization can interrupt industrial purchasing and operations teams; reproduce the condition and verify the correction.",
+    "description": "Reproduce an incomplete industrial catalog synchronization record by submitting it with a required field missing; industrial purchasing and operations teams can otherwise see a partial result.",
     "parentId": "STORY-002",
     "labels": [
       "az400-demo",
@@ -5562,8 +5562,8 @@
     "areaPath": "Platform",
     "iterationPath": "Sprint 2",
     "acceptanceCriteria": [
-      "Reproduce and correct the industrial catalog synchronization failure.",
-      "Add a regression check and record the affected workflow."
+      "The industrial catalog synchronization workflow rejects the incomplete record with an actionable validation error.",
+      "No partial update is saved, and a regression check covers the missing field."
     ],
     "linkedDemoPath": "DEMO\\APP\\sample-data\\seed-catalog.json"
   },
@@ -5571,7 +5571,7 @@
     "type": "Bug",
     "id": "BUG-003",
     "title": "Recover industrial catalog synchronization after a failed retry",
-    "description": "A defect in industrial catalog synchronization can interrupt industrial purchasing and operations teams; reproduce the condition and verify the correction.",
+    "description": "Reproduce a failed industrial catalog synchronization operation and retry it; industrial purchasing and operations teams can otherwise see duplicate or inconsistent results.",
     "parentId": "STORY-003",
     "labels": [
       "az400-demo",
@@ -5585,8 +5585,8 @@
     "areaPath": "Platform",
     "iterationPath": "Sprint 3",
     "acceptanceCriteria": [
-      "Reproduce and correct the industrial catalog synchronization failure.",
-      "Add a regression check and record the affected workflow."
+      "The industrial catalog synchronization retry completes at most once without duplicate effects.",
+      "A regression check covers a failed attempt and a safe retry or recovery."
     ],
     "linkedDemoPath": "DEMO\\APP\\sample-data\\seed-catalog.json"
   },
@@ -5594,7 +5594,7 @@
     "type": "Bug",
     "id": "BUG-004",
     "title": "Prevent lost updates in stock threshold monitoring",
-    "description": "A defect in stock threshold monitoring can interrupt industrial purchasing and operations teams; reproduce the condition and verify the correction.",
+    "description": "Reproduce overlapping updates to stock threshold monitoring from the same starting state; a later save can overwrite a committed change for industrial purchasing and operations teams.",
     "parentId": "STORY-005",
     "labels": [
       "az400-demo",
@@ -5608,8 +5608,8 @@
     "areaPath": "Platform",
     "iterationPath": "Sprint 5",
     "acceptanceCriteria": [
-      "Reproduce and correct the stock threshold monitoring failure.",
-      "Add a regression check and record the affected workflow."
+      "A stale stock threshold monitoring update is rejected or merged without losing the first committed change.",
+      "Regression checks cover overlapping updates and the affected workflow."
     ],
     "linkedDemoPath": "DEMO\\APP\\sample-data\\seed-catalog.json"
   },
@@ -5617,7 +5617,7 @@
     "type": "Bug",
     "id": "BUG-005",
     "title": "Handle incomplete records in stock threshold monitoring",
-    "description": "A defect in stock threshold monitoring can interrupt industrial purchasing and operations teams; reproduce the condition and verify the correction.",
+    "description": "Reproduce an incomplete stock threshold monitoring record by submitting it with a required field missing; industrial purchasing and operations teams can otherwise see a partial result.",
     "parentId": "STORY-006",
     "labels": [
       "az400-demo",
@@ -5631,8 +5631,8 @@
     "areaPath": "Platform",
     "iterationPath": "Sprint 6",
     "acceptanceCriteria": [
-      "Reproduce and correct the stock threshold monitoring failure.",
-      "Add a regression check and record the affected workflow."
+      "The stock threshold monitoring workflow rejects the incomplete record with an actionable validation error.",
+      "No partial update is saved, and a regression check covers the missing field."
     ],
     "linkedDemoPath": "DEMO\\APP\\sample-data\\seed-catalog.json"
   },
@@ -5640,7 +5640,7 @@
     "type": "Bug",
     "id": "BUG-006",
     "title": "Recover stock threshold monitoring after a failed retry",
-    "description": "A defect in stock threshold monitoring can interrupt industrial purchasing and operations teams; reproduce the condition and verify the correction.",
+    "description": "Reproduce a failed stock threshold monitoring operation and retry it; industrial purchasing and operations teams can otherwise see duplicate or inconsistent results.",
     "parentId": "STORY-007",
     "labels": [
       "az400-demo",
@@ -5654,8 +5654,8 @@
     "areaPath": "Platform",
     "iterationPath": "Sprint 1",
     "acceptanceCriteria": [
-      "Reproduce and correct the stock threshold monitoring failure.",
-      "Add a regression check and record the affected workflow."
+      "The stock threshold monitoring retry completes at most once without duplicate effects.",
+      "A regression check covers a failed attempt and a safe retry or recovery."
     ],
     "linkedDemoPath": "DEMO\\APP\\sample-data\\seed-catalog.json"
   },
@@ -5663,7 +5663,7 @@
     "type": "Bug",
     "id": "BUG-007",
     "title": "Prevent lost updates in catalog configuration",
-    "description": "A defect in catalog configuration can interrupt industrial purchasing and operations teams; reproduce the condition and verify the correction.",
+    "description": "Reproduce overlapping updates to catalog configuration from the same starting state; a later save can overwrite a committed change for industrial purchasing and operations teams.",
     "parentId": "STORY-009",
     "labels": [
       "az400-demo",
@@ -5677,8 +5677,8 @@
     "areaPath": "Platform",
     "iterationPath": "Sprint 3",
     "acceptanceCriteria": [
-      "Reproduce and correct the catalog configuration failure.",
-      "Add a regression check and record the affected workflow."
+      "A stale catalog configuration update is rejected or merged without losing the first committed change.",
+      "Regression checks cover overlapping updates and the affected workflow."
     ],
     "linkedDemoPath": "DEMO\\APP\\sample-data\\seed-catalog.json"
   },
@@ -5686,7 +5686,7 @@
     "type": "Bug",
     "id": "BUG-008",
     "title": "Handle incomplete records in catalog configuration",
-    "description": "A defect in catalog configuration can interrupt industrial purchasing and operations teams; reproduce the condition and verify the correction.",
+    "description": "Reproduce an incomplete catalog configuration record by submitting it with a required field missing; industrial purchasing and operations teams can otherwise see a partial result.",
     "parentId": "STORY-010",
     "labels": [
       "az400-demo",
@@ -5700,8 +5700,8 @@
     "areaPath": "Platform",
     "iterationPath": "Sprint 4",
     "acceptanceCriteria": [
-      "Reproduce and correct the catalog configuration failure.",
-      "Add a regression check and record the affected workflow."
+      "The catalog configuration workflow rejects the incomplete record with an actionable validation error.",
+      "No partial update is saved, and a regression check covers the missing field."
     ],
     "linkedDemoPath": "DEMO\\APP\\sample-data\\seed-catalog.json"
   },
@@ -5709,7 +5709,7 @@
     "type": "Bug",
     "id": "BUG-009",
     "title": "Recover catalog configuration after a failed retry",
-    "description": "A defect in catalog configuration can interrupt industrial purchasing and operations teams; reproduce the condition and verify the correction.",
+    "description": "Reproduce a failed catalog configuration operation and retry it; industrial purchasing and operations teams can otherwise see duplicate or inconsistent results.",
     "parentId": "STORY-011",
     "labels": [
       "az400-demo",
@@ -5723,8 +5723,8 @@
     "areaPath": "Platform",
     "iterationPath": "Sprint 5",
     "acceptanceCriteria": [
-      "Reproduce and correct the catalog configuration failure.",
-      "Add a regression check and record the affected workflow."
+      "The catalog configuration retry completes at most once without duplicate effects.",
+      "A regression check covers a failed attempt and a safe retry or recovery."
     ],
     "linkedDemoPath": "DEMO\\APP\\sample-data\\seed-catalog.json"
   },
@@ -5732,7 +5732,7 @@
     "type": "Bug",
     "id": "BUG-010",
     "title": "Prevent lost updates in Q4 release announcement",
-    "description": "A defect in Q4 release announcement can interrupt industrial purchasing and operations teams; reproduce the condition and verify the correction.",
+    "description": "Reproduce overlapping updates to Q4 release announcement from the same starting state; a later save can overwrite a committed change for industrial purchasing and operations teams.",
     "parentId": "STORY-013",
     "labels": [
       "az400-demo",
@@ -5746,8 +5746,8 @@
     "areaPath": "Storefront",
     "iterationPath": "Sprint 1",
     "acceptanceCriteria": [
-      "Reproduce and correct the Q4 release announcement failure.",
-      "Add a regression check and record the affected workflow."
+      "A stale Q4 release announcement update is rejected or merged without losing the first committed change.",
+      "Regression checks cover overlapping updates and the affected workflow."
     ],
     "linkedDemoPath": "DEMO\\APP\\sample-data\\seed-catalog.json"
   },
@@ -5755,7 +5755,7 @@
     "type": "Bug",
     "id": "BUG-011",
     "title": "Handle incomplete records in Q4 release announcement",
-    "description": "A defect in Q4 release announcement can interrupt industrial purchasing and operations teams; reproduce the condition and verify the correction.",
+    "description": "Reproduce an incomplete Q4 release announcement record by submitting it with a required field missing; industrial purchasing and operations teams can otherwise see a partial result.",
     "parentId": "STORY-014",
     "labels": [
       "az400-demo",
@@ -5769,8 +5769,8 @@
     "areaPath": "Storefront",
     "iterationPath": "Sprint 2",
     "acceptanceCriteria": [
-      "Reproduce and correct the Q4 release announcement failure.",
-      "Add a regression check and record the affected workflow."
+      "The Q4 release announcement workflow rejects the incomplete record with an actionable validation error.",
+      "No partial update is saved, and a regression check covers the missing field."
     ],
     "linkedDemoPath": "DEMO\\APP\\sample-data\\seed-catalog.json"
   },
@@ -5778,7 +5778,7 @@
     "type": "Bug",
     "id": "BUG-012",
     "title": "Recover Q4 release announcement after a failed retry",
-    "description": "A defect in Q4 release announcement can interrupt industrial purchasing and operations teams; reproduce the condition and verify the correction.",
+    "description": "Reproduce a failed Q4 release announcement operation and retry it; industrial purchasing and operations teams can otherwise see duplicate or inconsistent results.",
     "parentId": "STORY-015",
     "labels": [
       "az400-demo",
@@ -5792,8 +5792,8 @@
     "areaPath": "Storefront",
     "iterationPath": "Sprint 3",
     "acceptanceCriteria": [
-      "Reproduce and correct the Q4 release announcement failure.",
-      "Add a regression check and record the affected workflow."
+      "The Q4 release announcement retry completes at most once without duplicate effects.",
+      "A regression check covers a failed attempt and a safe retry or recovery."
     ],
     "linkedDemoPath": "DEMO\\APP\\sample-data\\seed-catalog.json"
   },
@@ -5801,7 +5801,7 @@
     "type": "Bug",
     "id": "BUG-013",
     "title": "Prevent lost updates in industrial parts discovery",
-    "description": "A defect in industrial parts discovery can interrupt industrial purchasing and operations teams; reproduce the condition and verify the correction.",
+    "description": "Reproduce overlapping updates to industrial parts discovery from the same starting state; a later save can overwrite a committed change for industrial purchasing and operations teams.",
     "parentId": "STORY-017",
     "labels": [
       "az400-demo",
@@ -5815,8 +5815,8 @@
     "areaPath": "Storefront",
     "iterationPath": "Sprint 5",
     "acceptanceCriteria": [
-      "Reproduce and correct the industrial parts discovery failure.",
-      "Add a regression check and record the affected workflow."
+      "A stale industrial parts discovery update is rejected or merged without losing the first committed change.",
+      "Regression checks cover overlapping updates and the affected workflow."
     ],
     "linkedDemoPath": "DEMO\\APP\\sample-data\\seed-catalog.json"
   },
@@ -5824,7 +5824,7 @@
     "type": "Bug",
     "id": "BUG-014",
     "title": "Handle incomplete records in industrial parts discovery",
-    "description": "A defect in industrial parts discovery can interrupt industrial purchasing and operations teams; reproduce the condition and verify the correction.",
+    "description": "Reproduce an incomplete industrial parts discovery record by submitting it with a required field missing; industrial purchasing and operations teams can otherwise see a partial result.",
     "parentId": "STORY-018",
     "labels": [
       "az400-demo",
@@ -5838,8 +5838,8 @@
     "areaPath": "Storefront",
     "iterationPath": "Sprint 6",
     "acceptanceCriteria": [
-      "Reproduce and correct the industrial parts discovery failure.",
-      "Add a regression check and record the affected workflow."
+      "The industrial parts discovery workflow rejects the incomplete record with an actionable validation error.",
+      "No partial update is saved, and a regression check covers the missing field."
     ],
     "linkedDemoPath": "DEMO\\APP\\sample-data\\seed-catalog.json"
   },
@@ -5847,7 +5847,7 @@
     "type": "Bug",
     "id": "BUG-015",
     "title": "Recover industrial parts discovery after a failed retry",
-    "description": "A defect in industrial parts discovery can interrupt industrial purchasing and operations teams; reproduce the condition and verify the correction.",
+    "description": "Reproduce a failed industrial parts discovery operation and retry it; industrial purchasing and operations teams can otherwise see duplicate or inconsistent results.",
     "parentId": "STORY-019",
     "labels": [
       "az400-demo",
@@ -5861,8 +5861,8 @@
     "areaPath": "Storefront",
     "iterationPath": "Sprint 1",
     "acceptanceCriteria": [
-      "Reproduce and correct the industrial parts discovery failure.",
-      "Add a regression check and record the affected workflow."
+      "The industrial parts discovery retry completes at most once without duplicate effects.",
+      "A regression check covers a failed attempt and a safe retry or recovery."
     ],
     "linkedDemoPath": "DEMO\\APP\\sample-data\\seed-catalog.json"
   },
@@ -5870,7 +5870,7 @@
     "type": "Bug",
     "id": "BUG-016",
     "title": "Prevent lost updates in buyer availability feedback",
-    "description": "A defect in buyer availability feedback can interrupt industrial purchasing and operations teams; reproduce the condition and verify the correction.",
+    "description": "Reproduce overlapping updates to buyer availability feedback from the same starting state; a later save can overwrite a committed change for industrial purchasing and operations teams.",
     "parentId": "STORY-021",
     "labels": [
       "az400-demo",
@@ -5884,8 +5884,8 @@
     "areaPath": "Storefront",
     "iterationPath": "Sprint 3",
     "acceptanceCriteria": [
-      "Reproduce and correct the buyer availability feedback failure.",
-      "Add a regression check and record the affected workflow."
+      "A stale buyer availability feedback update is rejected or merged without losing the first committed change.",
+      "Regression checks cover overlapping updates and the affected workflow."
     ],
     "linkedDemoPath": "DEMO\\APP\\sample-data\\seed-catalog.json"
   },
@@ -5893,7 +5893,7 @@
     "type": "Bug",
     "id": "BUG-017",
     "title": "Handle incomplete records in buyer availability feedback",
-    "description": "A defect in buyer availability feedback can interrupt industrial purchasing and operations teams; reproduce the condition and verify the correction.",
+    "description": "Reproduce an incomplete buyer availability feedback record by submitting it with a required field missing; industrial purchasing and operations teams can otherwise see a partial result.",
     "parentId": "STORY-022",
     "labels": [
       "az400-demo",
@@ -5907,8 +5907,8 @@
     "areaPath": "Storefront",
     "iterationPath": "Sprint 4",
     "acceptanceCriteria": [
-      "Reproduce and correct the buyer availability feedback failure.",
-      "Add a regression check and record the affected workflow."
+      "The buyer availability feedback workflow rejects the incomplete record with an actionable validation error.",
+      "No partial update is saved, and a regression check covers the missing field."
     ],
     "linkedDemoPath": "DEMO\\APP\\sample-data\\seed-catalog.json"
   },
@@ -5916,7 +5916,7 @@
     "type": "Bug",
     "id": "BUG-018",
     "title": "Recover buyer availability feedback after a failed retry",
-    "description": "A defect in buyer availability feedback can interrupt industrial purchasing and operations teams; reproduce the condition and verify the correction.",
+    "description": "Reproduce a failed buyer availability feedback operation and retry it; industrial purchasing and operations teams can otherwise see duplicate or inconsistent results.",
     "parentId": "STORY-023",
     "labels": [
       "az400-demo",
@@ -5930,8 +5930,8 @@
     "areaPath": "Storefront",
     "iterationPath": "Sprint 5",
     "acceptanceCriteria": [
-      "Reproduce and correct the buyer availability feedback failure.",
-      "Add a regression check and record the affected workflow."
+      "The buyer availability feedback retry completes at most once without duplicate effects.",
+      "A regression check covers a failed attempt and a safe retry or recovery."
     ],
     "linkedDemoPath": "DEMO\\APP\\sample-data\\seed-catalog.json"
   },
@@ -5939,7 +5939,7 @@
     "type": "Bug",
     "id": "BUG-019",
     "title": "Prevent lost updates in repeat purchase ordering",
-    "description": "A defect in repeat purchase ordering can interrupt industrial purchasing and operations teams; reproduce the condition and verify the correction.",
+    "description": "Reproduce overlapping updates to repeat purchase ordering from the same starting state; a later save can overwrite a committed change for industrial purchasing and operations teams.",
     "parentId": "STORY-025",
     "labels": [
       "az400-demo",
@@ -5953,8 +5953,8 @@
     "areaPath": "OrderOps",
     "iterationPath": "Sprint 1",
     "acceptanceCriteria": [
-      "Reproduce and correct the repeat purchase ordering failure.",
-      "Add a regression check and record the affected workflow."
+      "A stale repeat purchase ordering update is rejected or merged without losing the first committed change.",
+      "Regression checks cover overlapping updates and the affected workflow."
     ],
     "linkedDemoPath": "DEMO\\APP\\sample-data\\seed-orders.json"
   },
@@ -5962,7 +5962,7 @@
     "type": "Bug",
     "id": "BUG-020",
     "title": "Handle incomplete records in repeat purchase ordering",
-    "description": "A defect in repeat purchase ordering can interrupt industrial purchasing and operations teams; reproduce the condition and verify the correction.",
+    "description": "Reproduce an incomplete repeat purchase ordering record by submitting it with a required field missing; industrial purchasing and operations teams can otherwise see a partial result.",
     "parentId": "STORY-026",
     "labels": [
       "az400-demo",
@@ -5976,8 +5976,8 @@
     "areaPath": "OrderOps",
     "iterationPath": "Sprint 2",
     "acceptanceCriteria": [
-      "Reproduce and correct the repeat purchase ordering failure.",
-      "Add a regression check and record the affected workflow."
+      "The repeat purchase ordering workflow rejects the incomplete record with an actionable validation error.",
+      "No partial update is saved, and a regression check covers the missing field."
     ],
     "linkedDemoPath": "DEMO\\APP\\sample-data\\seed-orders.json"
   },
@@ -5985,7 +5985,7 @@
     "type": "Bug",
     "id": "BUG-021",
     "title": "Recover repeat purchase ordering after a failed retry",
-    "description": "A defect in repeat purchase ordering can interrupt industrial purchasing and operations teams; reproduce the condition and verify the correction.",
+    "description": "Reproduce a failed repeat purchase ordering operation and retry it; industrial purchasing and operations teams can otherwise see duplicate or inconsistent results.",
     "parentId": "STORY-027",
     "labels": [
       "az400-demo",
@@ -5999,8 +5999,8 @@
     "areaPath": "OrderOps",
     "iterationPath": "Sprint 3",
     "acceptanceCriteria": [
-      "Reproduce and correct the repeat purchase ordering failure.",
-      "Add a regression check and record the affected workflow."
+      "The repeat purchase ordering retry completes at most once without duplicate effects.",
+      "A regression check covers a failed attempt and a safe retry or recovery."
     ],
     "linkedDemoPath": "DEMO\\APP\\sample-data\\seed-orders.json"
   },
@@ -6032,7 +6032,7 @@
     "type": "Bug",
     "id": "BUG-022",
     "title": "Handle incomplete records in order tax calculation",
-    "description": "A defect in order tax calculation can interrupt industrial purchasing and operations teams; reproduce the condition and verify the correction.",
+    "description": "Reproduce an incomplete order tax calculation record by submitting it with a required field missing; industrial purchasing and operations teams can otherwise see a partial result.",
     "parentId": "STORY-030",
     "labels": [
       "az400-demo",
@@ -6046,8 +6046,8 @@
     "areaPath": "OrderOps",
     "iterationPath": "Sprint 6",
     "acceptanceCriteria": [
-      "Reproduce and correct the order tax calculation failure.",
-      "Add a regression check and record the affected workflow."
+      "The order tax calculation workflow rejects the incomplete record with an actionable validation error.",
+      "No partial update is saved, and a regression check covers the missing field."
     ],
     "linkedDemoPath": "DEMO\\APP\\sample-data\\seed-orders.json"
   },
@@ -6055,7 +6055,7 @@
     "type": "Bug",
     "id": "BUG-023",
     "title": "Recover order tax calculation after a failed retry",
-    "description": "A defect in order tax calculation can interrupt industrial purchasing and operations teams; reproduce the condition and verify the correction.",
+    "description": "Reproduce a failed order tax calculation operation and retry it; industrial purchasing and operations teams can otherwise see duplicate or inconsistent results.",
     "parentId": "STORY-031",
     "labels": [
       "az400-demo",
@@ -6069,8 +6069,8 @@
     "areaPath": "OrderOps",
     "iterationPath": "Sprint 1",
     "acceptanceCriteria": [
-      "Reproduce and correct the order tax calculation failure.",
-      "Add a regression check and record the affected workflow."
+      "The order tax calculation retry completes at most once without duplicate effects.",
+      "A regression check covers a failed attempt and a safe retry or recovery."
     ],
     "linkedDemoPath": "DEMO\\APP\\sample-data\\seed-orders.json"
   },
@@ -6078,7 +6078,7 @@
     "type": "Bug",
     "id": "BUG-024",
     "title": "Prevent lost updates in fulfilment and invoice context",
-    "description": "A defect in fulfilment and invoice context can interrupt industrial purchasing and operations teams; reproduce the condition and verify the correction.",
+    "description": "Reproduce overlapping updates to fulfilment and invoice context from the same starting state; a later save can overwrite a committed change for industrial purchasing and operations teams.",
     "parentId": "STORY-033",
     "labels": [
       "az400-demo",
@@ -6092,8 +6092,8 @@
     "areaPath": "OrderOps",
     "iterationPath": "Sprint 3",
     "acceptanceCriteria": [
-      "Reproduce and correct the fulfilment and invoice context failure.",
-      "Add a regression check and record the affected workflow."
+      "A stale fulfilment and invoice context update is rejected or merged without losing the first committed change.",
+      "Regression checks cover overlapping updates and the affected workflow."
     ],
     "linkedDemoPath": "DEMO\\APP\\sample-data\\seed-orders.json"
   },
@@ -6101,7 +6101,7 @@
     "type": "Bug",
     "id": "BUG-025",
     "title": "Handle incomplete records in fulfilment and invoice context",
-    "description": "A defect in fulfilment and invoice context can interrupt industrial purchasing and operations teams; reproduce the condition and verify the correction.",
+    "description": "Reproduce an incomplete fulfilment and invoice context record by submitting it with a required field missing; industrial purchasing and operations teams can otherwise see a partial result.",
     "parentId": "STORY-034",
     "labels": [
       "az400-demo",
@@ -6115,8 +6115,8 @@
     "areaPath": "OrderOps",
     "iterationPath": "Sprint 4",
     "acceptanceCriteria": [
-      "Reproduce and correct the fulfilment and invoice context failure.",
-      "Add a regression check and record the affected workflow."
+      "The fulfilment and invoice context workflow rejects the incomplete record with an actionable validation error.",
+      "No partial update is saved, and a regression check covers the missing field."
     ],
     "linkedDemoPath": "DEMO\\APP\\sample-data\\seed-orders.json"
   },
@@ -6124,7 +6124,7 @@
     "type": "Bug",
     "id": "BUG-026",
     "title": "Recover fulfilment and invoice context after a failed retry",
-    "description": "A defect in fulfilment and invoice context can interrupt industrial purchasing and operations teams; reproduce the condition and verify the correction.",
+    "description": "Reproduce a failed fulfilment and invoice context operation and retry it; industrial purchasing and operations teams can otherwise see duplicate or inconsistent results.",
     "parentId": "STORY-035",
     "labels": [
       "az400-demo",
@@ -6138,8 +6138,8 @@
     "areaPath": "OrderOps",
     "iterationPath": "Sprint 5",
     "acceptanceCriteria": [
-      "Reproduce and correct the fulfilment and invoice context failure.",
-      "Add a regression check and record the affected workflow."
+      "The fulfilment and invoice context retry completes at most once without duplicate effects.",
+      "A regression check covers a failed attempt and a safe retry or recovery."
     ],
     "linkedDemoPath": "DEMO\\APP\\sample-data\\seed-orders.json"
   },
@@ -6147,7 +6147,7 @@
     "type": "Bug",
     "id": "BUG-027",
     "title": "Prevent lost updates in versioned pricing packages",
-    "description": "A defect in versioned pricing packages can interrupt industrial purchasing and operations teams; reproduce the condition and verify the correction.",
+    "description": "Reproduce overlapping updates to versioned pricing packages from the same starting state; a later save can overwrite a committed change for industrial purchasing and operations teams.",
     "parentId": "HERO-TECHDEBT",
     "labels": [
       "az400-demo",
@@ -6161,8 +6161,8 @@
     "areaPath": "ReleaseEng",
     "iterationPath": "Sprint 5",
     "acceptanceCriteria": [
-      "Reproduce and correct the versioned pricing packages failure.",
-      "Add a regression check and record the affected workflow."
+      "A stale versioned pricing packages update is rejected or merged without losing the first committed change.",
+      "Regression checks cover overlapping updates and the affected workflow."
     ],
     "linkedDemoPath": "DEMO\\APP\\sample-data\\seed-orders.json"
   },
@@ -6170,7 +6170,7 @@
     "type": "Bug",
     "id": "BUG-028",
     "title": "Handle incomplete records in versioned pricing packages",
-    "description": "A defect in versioned pricing packages can interrupt industrial purchasing and operations teams; reproduce the condition and verify the correction.",
+    "description": "Reproduce an incomplete versioned pricing packages record by submitting it with a required field missing; industrial purchasing and operations teams can otherwise see a partial result.",
     "parentId": "STORY-037",
     "labels": [
       "az400-demo",
@@ -6184,8 +6184,8 @@
     "areaPath": "ReleaseEng",
     "iterationPath": "Sprint 2",
     "acceptanceCriteria": [
-      "Reproduce and correct the versioned pricing packages failure.",
-      "Add a regression check and record the affected workflow."
+      "The versioned pricing packages workflow rejects the incomplete record with an actionable validation error.",
+      "No partial update is saved, and a regression check covers the missing field."
     ],
     "linkedDemoPath": "DEMO\\APP\\sample-data\\seed-orders.json"
   },
@@ -6193,7 +6193,7 @@
     "type": "Bug",
     "id": "BUG-029",
     "title": "Recover versioned pricing packages after a failed retry",
-    "description": "A defect in versioned pricing packages can interrupt industrial purchasing and operations teams; reproduce the condition and verify the correction.",
+    "description": "Reproduce a failed versioned pricing packages operation and retry it; industrial purchasing and operations teams can otherwise see duplicate or inconsistent results.",
     "parentId": "STORY-038",
     "labels": [
       "az400-demo",
@@ -6207,8 +6207,8 @@
     "areaPath": "ReleaseEng",
     "iterationPath": "Sprint 3",
     "acceptanceCriteria": [
-      "Reproduce and correct the versioned pricing packages failure.",
-      "Add a regression check and record the affected workflow."
+      "The versioned pricing packages retry completes at most once without duplicate effects.",
+      "A regression check covers a failed attempt and a safe retry or recovery."
     ],
     "linkedDemoPath": "DEMO\\APP\\sample-data\\seed-orders.json"
   },
@@ -6216,7 +6216,7 @@
     "type": "Bug",
     "id": "BUG-030",
     "title": "Prevent lost updates in pull request quality gates",
-    "description": "A defect in pull request quality gates can interrupt industrial purchasing and operations teams; reproduce the condition and verify the correction.",
+    "description": "Reproduce overlapping updates to pull request quality gates from the same starting state; a later save can overwrite a committed change for industrial purchasing and operations teams.",
     "parentId": "STORY-040",
     "labels": [
       "az400-demo",
@@ -6230,8 +6230,8 @@
     "areaPath": "ReleaseEng",
     "iterationPath": "Sprint 5",
     "acceptanceCriteria": [
-      "Reproduce and correct the pull request quality gates failure.",
-      "Add a regression check and record the affected workflow."
+      "A stale pull request quality gates update is rejected or merged without losing the first committed change.",
+      "Regression checks cover overlapping updates and the affected workflow."
     ],
     "linkedDemoPath": "DEMO\\APP\\sample-data\\seed-orders.json"
   },
@@ -6239,7 +6239,7 @@
     "type": "Bug",
     "id": "BUG-031",
     "title": "Handle incomplete records in pull request quality gates",
-    "description": "A defect in pull request quality gates can interrupt industrial purchasing and operations teams; reproduce the condition and verify the correction.",
+    "description": "Reproduce an incomplete pull request quality gates record by submitting it with a required field missing; industrial purchasing and operations teams can otherwise see a partial result.",
     "parentId": "STORY-041",
     "labels": [
       "az400-demo",
@@ -6253,8 +6253,8 @@
     "areaPath": "ReleaseEng",
     "iterationPath": "Sprint 6",
     "acceptanceCriteria": [
-      "Reproduce and correct the pull request quality gates failure.",
-      "Add a regression check and record the affected workflow."
+      "The pull request quality gates workflow rejects the incomplete record with an actionable validation error.",
+      "No partial update is saved, and a regression check covers the missing field."
     ],
     "linkedDemoPath": "DEMO\\APP\\sample-data\\seed-orders.json"
   },
@@ -6262,7 +6262,7 @@
     "type": "Bug",
     "id": "BUG-032",
     "title": "Recover pull request quality gates after a failed retry",
-    "description": "A defect in pull request quality gates can interrupt industrial purchasing and operations teams; reproduce the condition and verify the correction.",
+    "description": "Reproduce a failed pull request quality gates operation and retry it; industrial purchasing and operations teams can otherwise see duplicate or inconsistent results.",
     "parentId": "STORY-042",
     "labels": [
       "az400-demo",
@@ -6276,8 +6276,8 @@
     "areaPath": "ReleaseEng",
     "iterationPath": "Sprint 1",
     "acceptanceCriteria": [
-      "Reproduce and correct the pull request quality gates failure.",
-      "Add a regression check and record the affected workflow."
+      "The pull request quality gates retry completes at most once without duplicate effects.",
+      "A regression check covers a failed attempt and a safe retry or recovery."
     ],
     "linkedDemoPath": "DEMO\\APP\\sample-data\\seed-orders.json"
   },
@@ -6285,7 +6285,7 @@
     "type": "Bug",
     "id": "BUG-033",
     "title": "Prevent lost updates in deployment and rollback",
-    "description": "A defect in deployment and rollback can interrupt industrial purchasing and operations teams; reproduce the condition and verify the correction.",
+    "description": "Reproduce overlapping updates to deployment and rollback from the same starting state; a later save can overwrite a committed change for industrial purchasing and operations teams.",
     "parentId": "STORY-044",
     "labels": [
       "az400-demo",
@@ -6299,8 +6299,8 @@
     "areaPath": "ReleaseEng",
     "iterationPath": "Sprint 3",
     "acceptanceCriteria": [
-      "Reproduce and correct the deployment and rollback failure.",
-      "Add a regression check and record the affected workflow."
+      "A stale deployment and rollback update is rejected or merged without losing the first committed change.",
+      "Regression checks cover overlapping updates and the affected workflow."
     ],
     "linkedDemoPath": "DEMO\\APP\\sample-data\\seed-orders.json"
   },
@@ -6308,7 +6308,7 @@
     "type": "Bug",
     "id": "BUG-034",
     "title": "Handle incomplete records in deployment and rollback",
-    "description": "A defect in deployment and rollback can interrupt industrial purchasing and operations teams; reproduce the condition and verify the correction.",
+    "description": "Reproduce an incomplete deployment and rollback record by submitting it with a required field missing; industrial purchasing and operations teams can otherwise see a partial result.",
     "parentId": "STORY-045",
     "labels": [
       "az400-demo",
@@ -6322,8 +6322,8 @@
     "areaPath": "ReleaseEng",
     "iterationPath": "Sprint 4",
     "acceptanceCriteria": [
-      "Reproduce and correct the deployment and rollback failure.",
-      "Add a regression check and record the affected workflow."
+      "The deployment and rollback workflow rejects the incomplete record with an actionable validation error.",
+      "No partial update is saved, and a regression check covers the missing field."
     ],
     "linkedDemoPath": "DEMO\\APP\\sample-data\\seed-orders.json"
   },
@@ -6331,7 +6331,7 @@
     "type": "Bug",
     "id": "BUG-035",
     "title": "Recover deployment and rollback after a failed retry",
-    "description": "A defect in deployment and rollback can interrupt industrial purchasing and operations teams; reproduce the condition and verify the correction.",
+    "description": "Reproduce a failed deployment and rollback operation and retry it; industrial purchasing and operations teams can otherwise see duplicate or inconsistent results.",
     "parentId": "STORY-046",
     "labels": [
       "az400-demo",
@@ -6345,8 +6345,8 @@
     "areaPath": "ReleaseEng",
     "iterationPath": "Sprint 5",
     "acceptanceCriteria": [
-      "Reproduce and correct the deployment and rollback failure.",
-      "Add a regression check and record the affected workflow."
+      "The deployment and rollback retry completes at most once without duplicate effects.",
+      "A regression check covers a failed attempt and a safe retry or recovery."
     ],
     "linkedDemoPath": "DEMO\\APP\\sample-data\\seed-orders.json"
   },
@@ -6354,7 +6354,7 @@
     "type": "Bug",
     "id": "BUG-036",
     "title": "Prevent lost updates in operational data access",
-    "description": "A defect in operational data access can interrupt industrial purchasing and operations teams; reproduce the condition and verify the correction.",
+    "description": "Reproduce overlapping updates to operational data access from the same starting state; a later save can overwrite a committed change for industrial purchasing and operations teams.",
     "parentId": "STORY-048",
     "labels": [
       "az400-demo",
@@ -6368,8 +6368,8 @@
     "areaPath": "Security",
     "iterationPath": "Sprint 1",
     "acceptanceCriteria": [
-      "Reproduce and correct the operational data access failure.",
-      "Add a regression check and record the affected workflow."
+      "A stale operational data access update is rejected or merged without losing the first committed change.",
+      "Regression checks cover overlapping updates and the affected workflow."
     ],
     "linkedDemoPath": "DEMO\\APP\\sample-data\\seed-orders.json"
   },
@@ -6377,7 +6377,7 @@
     "type": "Bug",
     "id": "BUG-037",
     "title": "Handle incomplete records in operational data access",
-    "description": "A defect in operational data access can interrupt industrial purchasing and operations teams; reproduce the condition and verify the correction.",
+    "description": "Reproduce an incomplete operational data access record by submitting it with a required field missing; industrial purchasing and operations teams can otherwise see a partial result.",
     "parentId": "STORY-049",
     "labels": [
       "az400-demo",
@@ -6391,8 +6391,8 @@
     "areaPath": "Security",
     "iterationPath": "Sprint 2",
     "acceptanceCriteria": [
-      "Reproduce and correct the operational data access failure.",
-      "Add a regression check and record the affected workflow."
+      "The operational data access workflow rejects the incomplete record with an actionable validation error.",
+      "No partial update is saved, and a regression check covers the missing field."
     ],
     "linkedDemoPath": "DEMO\\APP\\sample-data\\seed-orders.json"
   },
@@ -6400,7 +6400,7 @@
     "type": "Bug",
     "id": "BUG-038",
     "title": "Recover operational data access after a failed retry",
-    "description": "A defect in operational data access can interrupt industrial purchasing and operations teams; reproduce the condition and verify the correction.",
+    "description": "Reproduce a failed operational data access operation and retry it; industrial purchasing and operations teams can otherwise see duplicate or inconsistent results.",
     "parentId": "STORY-050",
     "labels": [
       "az400-demo",
@@ -6414,8 +6414,8 @@
     "areaPath": "Security",
     "iterationPath": "Sprint 3",
     "acceptanceCriteria": [
-      "Reproduce and correct the operational data access failure.",
-      "Add a regression check and record the affected workflow."
+      "The operational data access retry completes at most once without duplicate effects.",
+      "A regression check covers a failed attempt and a safe retry or recovery."
     ],
     "linkedDemoPath": "DEMO\\APP\\sample-data\\seed-orders.json"
   },
@@ -6423,7 +6423,7 @@
     "type": "Bug",
     "id": "BUG-039",
     "title": "Prevent lost updates in dependency security",
-    "description": "A defect in dependency security can interrupt industrial purchasing and operations teams; reproduce the condition and verify the correction.",
+    "description": "Reproduce overlapping updates to dependency security from the same starting state; a later save can overwrite a committed change for industrial purchasing and operations teams.",
     "parentId": "STORY-052",
     "labels": [
       "az400-demo",
@@ -6437,8 +6437,8 @@
     "areaPath": "Security",
     "iterationPath": "Sprint 5",
     "acceptanceCriteria": [
-      "Reproduce and correct the dependency security failure.",
-      "Add a regression check and record the affected workflow."
+      "A stale dependency security update is rejected or merged without losing the first committed change.",
+      "Regression checks cover overlapping updates and the affected workflow."
     ],
     "linkedDemoPath": "DEMO\\APP\\sample-data\\seed-catalog.json"
   },
@@ -6446,7 +6446,7 @@
     "type": "Bug",
     "id": "BUG-040",
     "title": "Handle incomplete records in dependency security",
-    "description": "A defect in dependency security can interrupt industrial purchasing and operations teams; reproduce the condition and verify the correction.",
+    "description": "Reproduce an incomplete dependency security record by submitting it with a required field missing; industrial purchasing and operations teams can otherwise see a partial result.",
     "parentId": "STORY-053",
     "labels": [
       "az400-demo",
@@ -6460,8 +6460,8 @@
     "areaPath": "Security",
     "iterationPath": "Sprint 6",
     "acceptanceCriteria": [
-      "Reproduce and correct the dependency security failure.",
-      "Add a regression check and record the affected workflow."
+      "The dependency security workflow rejects the incomplete record with an actionable validation error.",
+      "No partial update is saved, and a regression check covers the missing field."
     ],
     "linkedDemoPath": "DEMO\\APP\\sample-data\\seed-catalog.json"
   },
@@ -6469,7 +6469,7 @@
     "type": "Bug",
     "id": "BUG-041",
     "title": "Recover dependency security after a failed retry",
-    "description": "A defect in dependency security can interrupt industrial purchasing and operations teams; reproduce the condition and verify the correction.",
+    "description": "Reproduce a failed dependency security operation and retry it; industrial purchasing and operations teams can otherwise see duplicate or inconsistent results.",
     "parentId": "STORY-054",
     "labels": [
       "az400-demo",
@@ -6483,8 +6483,8 @@
     "areaPath": "Security",
     "iterationPath": "Sprint 1",
     "acceptanceCriteria": [
-      "Reproduce and correct the dependency security failure.",
-      "Add a regression check and record the affected workflow."
+      "The dependency security retry completes at most once without duplicate effects.",
+      "A regression check covers a failed attempt and a safe retry or recovery."
     ],
     "linkedDemoPath": "DEMO\\APP\\sample-data\\seed-catalog.json"
   },
@@ -6492,7 +6492,7 @@
     "type": "Bug",
     "id": "BUG-042",
     "title": "Prevent lost updates in order audit evidence",
-    "description": "A defect in order audit evidence can interrupt industrial purchasing and operations teams; reproduce the condition and verify the correction.",
+    "description": "Reproduce overlapping updates to order audit evidence from the same starting state; a later save can overwrite a committed change for industrial purchasing and operations teams.",
     "parentId": "STORY-056",
     "labels": [
       "az400-demo",
@@ -6506,8 +6506,8 @@
     "areaPath": "Security",
     "iterationPath": "Sprint 3",
     "acceptanceCriteria": [
-      "Reproduce and correct the order audit evidence failure.",
-      "Add a regression check and record the affected workflow."
+      "A stale order audit evidence update is rejected or merged without losing the first committed change.",
+      "Regression checks cover overlapping updates and the affected workflow."
     ],
     "linkedDemoPath": "DEMO\\APP\\sample-data\\seed-orders.json"
   },
@@ -6515,7 +6515,7 @@
     "type": "Bug",
     "id": "BUG-043",
     "title": "Handle incomplete records in order audit evidence",
-    "description": "A defect in order audit evidence can interrupt industrial purchasing and operations teams; reproduce the condition and verify the correction.",
+    "description": "Reproduce an incomplete order audit evidence record by submitting it with a required field missing; industrial purchasing and operations teams can otherwise see a partial result.",
     "parentId": "STORY-057",
     "labels": [
       "az400-demo",
@@ -6529,8 +6529,8 @@
     "areaPath": "Security",
     "iterationPath": "Sprint 4",
     "acceptanceCriteria": [
-      "Reproduce and correct the order audit evidence failure.",
-      "Add a regression check and record the affected workflow."
+      "The order audit evidence workflow rejects the incomplete record with an actionable validation error.",
+      "No partial update is saved, and a regression check covers the missing field."
     ],
     "linkedDemoPath": "DEMO\\APP\\sample-data\\seed-orders.json"
   },
@@ -6538,7 +6538,7 @@
     "type": "Bug",
     "id": "BUG-044",
     "title": "Recover order audit evidence after a failed retry",
-    "description": "A defect in order audit evidence can interrupt industrial purchasing and operations teams; reproduce the condition and verify the correction.",
+    "description": "Reproduce a failed order audit evidence operation and retry it; industrial purchasing and operations teams can otherwise see duplicate or inconsistent results.",
     "parentId": "STORY-058",
     "labels": [
       "az400-demo",
@@ -6552,8 +6552,8 @@
     "areaPath": "Security",
     "iterationPath": "Sprint 5",
     "acceptanceCriteria": [
-      "Reproduce and correct the order audit evidence failure.",
-      "Add a regression check and record the affected workflow."
+      "The order audit evidence retry completes at most once without duplicate effects.",
+      "A regression check covers a failed attempt and a safe retry or recovery."
     ],
     "linkedDemoPath": "DEMO\\APP\\sample-data\\seed-orders.json"
   },

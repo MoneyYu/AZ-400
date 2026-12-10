@@ -148,27 +148,30 @@ function Get-BacklogProblems {
     return ($problems -join '; ')
 }
 
-Describe 'Dataset generator' {
-    BeforeAll {
-        $script:fixtureRoot = Join-Path $PSScriptRoot ('.dataset-fixture-' + [guid]::NewGuid().ToString('N'))
-        $script:fixtureGenerator = Join-Path $script:fixtureRoot 'DEMO\ADO-AUTOMATION\00-Generate-DemoDatasets.ps1'
-        $script:initialRun = [pscustomobject]@{ ExitCode = 1; Output = 'Generator script is missing.' }
-        if (Test-Path -LiteralPath $generator -PathType Leaf) {
-            $fixtureData = Join-Path $script:fixtureRoot 'DEMO\ADO-AUTOMATION\data'
-            New-Item -ItemType Directory -Path $fixtureData -Force | Out-Null
-            Copy-Item -LiteralPath $generator -Destination $script:fixtureGenerator
-            Copy-Item -LiteralPath (Join-Path $snapshotDirectory 'canonical-northwind-catalog.json') -Destination $fixtureData
-            Copy-Item -LiteralPath (Join-Path $snapshotDirectory 'canonical-northwind-orders.json') -Destination $fixtureData
-            Copy-NorthwindAssets $script:fixtureRoot
-            $script:initialRun = Invoke-FixtureGenerator
-        }
+function Initialize-Fixture {
+    $script:fixtureRoot = Join-Path $PSScriptRoot ('.dataset-fixture-' + [guid]::NewGuid().ToString('N'))
+    $script:fixtureGenerator = Join-Path $script:fixtureRoot 'DEMO\ADO-AUTOMATION\00-Generate-DemoDatasets.ps1'
+    $script:initialRun = [pscustomobject]@{ ExitCode = 1; Output = 'Generator script is missing.' }
+    if (Test-Path -LiteralPath $generator -PathType Leaf) {
+        $fixtureData = Join-Path $script:fixtureRoot 'DEMO\ADO-AUTOMATION\data'
+        New-Item -ItemType Directory -Path $fixtureData -Force | Out-Null
+        Copy-Item -LiteralPath $generator -Destination $script:fixtureGenerator
+        Copy-Item -LiteralPath (Join-Path $snapshotDirectory 'canonical-northwind-catalog.json') -Destination $fixtureData
+        Copy-Item -LiteralPath (Join-Path $snapshotDirectory 'canonical-northwind-orders.json') -Destination $fixtureData
+        Copy-NorthwindAssets $script:fixtureRoot
+        $script:initialRun = Invoke-FixtureGenerator
     }
+}
 
-    AfterAll {
-        if (Test-Path -LiteralPath $script:fixtureRoot) {
-            Remove-Item -LiteralPath $script:fixtureRoot -Recurse -Force
-        }
+function Remove-Fixture {
+    if (Test-Path -LiteralPath $script:fixtureRoot) {
+        Remove-Item -LiteralPath $script:fixtureRoot -Recurse -Force
     }
+}
+
+Describe 'Dataset generator' {
+    BeforeAll { Initialize-Fixture }
+    AfterAll { Remove-Fixture }
 
     It 'parses as a PowerShell script' {
         Test-Path -LiteralPath $generator -PathType Leaf | Should Be $true
@@ -289,6 +292,53 @@ Describe 'Dataset generator' {
         }
     }
 
+}
+
+Describe 'Dataset generator review regressions' {
+    BeforeAll { Initialize-Fixture }
+    AfterAll { Remove-Fixture }
+
+    It 'describes distinct reproductions and expected outcomes for sibling bug kinds' {
+        foreach ($path in @(
+                'DEMO\ADO-AUTOMATION\data\ado-backlog-northwind.json'
+                'DEMO\ADO-AUTOMATION\data\ado-backlog-eshop.json'
+            )) {
+            $items = Read-FixtureArray $path
+            $byId = @{}
+            $bugsByFeature = @{}
+            foreach ($item in $items) { $byId[$item.id] = $item }
+            foreach ($bug in $items | Where-Object { $_.type -eq 'Bug' }) {
+                $parent = $byId[$bug.parentId]
+                $featureId = if ($parent.type -eq 'Story') { $parent.parentId } else { $parent.id }
+                if (-not $bugsByFeature.ContainsKey($featureId)) { $bugsByFeature[$featureId] = @() }
+                $bugsByFeature[$featureId] += $bug
+                if ($bug.id -eq 'HERO-HOTFIX') {
+                    $bug.description | Should Be 'A tax-rounding hotfix must apply 8.25% to the discounted subtotal and round midpoint cents away from zero.'
+                    ($bug.acceptanceCriteria -join '|') | Should Be 'A $10.00 taxable amount produces $0.83 tax.|Existing order totals remain unchanged unless recalculation is requested.'
+                }
+                elseif ($bug.title -like 'Prevent lost updates*') {
+                    $bug.description | Should Match 'concurrent|overlapping'
+                    ($bug.acceptanceCriteria -join ' ') | Should Match 'stale|lost|overwrite'
+                }
+                elseif ($bug.title -like 'Handle incomplete records*') {
+                    $bug.description | Should Match 'missing|required'
+                    ($bug.acceptanceCriteria -join ' ') | Should Match 'reject|validation|partial'
+                }
+                elseif ($bug.title -like 'Recover*') {
+                    $bug.description | Should Match 'retry'
+                    ($bug.acceptanceCriteria -join ' ') | Should Match 'once|duplicate'
+                }
+                else { throw "Unexpected bug kind: $($bug.title)" }
+            }
+            $bugsByFeature.Count | Should Be 15
+            foreach ($bugs in $bugsByFeature.Values) {
+                @($bugs).Count | Should Be 3
+                @($bugs.description | Sort-Object -Unique).Count | Should Be 3
+                @($bugs | ForEach-Object { $_.acceptanceCriteria -join '|' } | Sort-Object -Unique).Count | Should Be 3
+            }
+        }
+    }
+
     It 'validates without changing file contents or modification times' {
         $script:initialRun.ExitCode | Should Be 0
         $before = Get-FixtureHashes
@@ -345,6 +395,231 @@ Describe 'Dataset generator' {
             }
         }
     }
+
+    It 'rejects generated Northwind IDs in the live order sequence' {
+        $path = 'DEMO\APP\sample-data\seed-orders.json'
+        $fullPath = Join-Path $script:fixtureRoot $path
+        $originalBytes = [IO.File]::ReadAllBytes($fullPath)
+        try {
+            $orders = Read-FixtureArray $path
+            $orders[15].id = 'ORD-NW-2026-0201'
+            Write-FixtureArray $path $orders
+            $result = Invoke-FixtureGenerator @('-Scenario', 'NorthwindOrderOps', '-ValidateOnly')
+            $result.ExitCode | Should Not Be 0
+            $result.Output | Should Match 'id|namespace'
+        }
+        finally {
+            [IO.File]::WriteAllBytes($fullPath, $originalBytes)
+        }
+    }
+
+    It 'detects precision-only changes to the canonical Northwind prefix' {
+        $path = 'DEMO\APP\sample-data\seed-catalog.json'
+        $fullPath = Join-Path $script:fixtureRoot $path
+        $originalBytes = [IO.File]::ReadAllBytes($fullPath)
+        try {
+            $catalog = Read-FixtureArray $path
+            $catalog[0].unitPrice = 'PRECISION_PROBE'
+            Write-FixtureArray $path $catalog
+            $json = [IO.File]::ReadAllText($fullPath).Replace('"PRECISION_PROBE"', '248.500000000000000001')
+            [IO.File]::WriteAllText($fullPath, $json, [Text.UTF8Encoding]::new($false))
+            $result = Invoke-FixtureGenerator @('-Scenario', 'NorthwindOrderOps', '-ValidateOnly')
+            $result.ExitCode | Should Not Be 0
+            $result.Output | Should Match 'canonical prefix'
+        }
+        finally {
+            [IO.File]::WriteAllBytes($fullPath, $originalBytes)
+        }
+    }
+
+    It 'rejects a null or non-number order discount before arithmetic' {
+        $path = 'DEMO\ESHOP\sample-data\orders.json'
+        $fullPath = Join-Path $script:fixtureRoot $path
+        $originalBytes = [IO.File]::ReadAllBytes($fullPath)
+        try {
+            foreach ($value in @($null, '0', $false)) {
+                $orders = Read-FixtureArray $path
+                $orders[0].discount = $value
+                Write-FixtureArray $path $orders
+                $result = Invoke-FixtureGenerator @('-Scenario', 'ContosoEShop', '-ValidateOnly')
+                $result.ExitCode | Should Not Be 0
+                $result.Output | Should Match 'discount'
+                [IO.File]::WriteAllBytes($fullPath, $originalBytes)
+            }
+        }
+        finally {
+            [IO.File]::WriteAllBytes($fullPath, $originalBytes)
+        }
+    }
+
+    It 'rejects fractional, out-of-range, null, and non-number review ratings' {
+        $path = 'DEMO\ESHOP\sample-data\reviews.json'
+        $fullPath = Join-Path $script:fixtureRoot $path
+        $originalBytes = [IO.File]::ReadAllBytes($fullPath)
+        try {
+            foreach ($value in @([decimal]5.4, 6, $null, '5')) {
+                $reviews = Read-FixtureArray $path
+                $reviews[0].rating = $value
+                Write-FixtureArray $path $reviews
+                $result = Invoke-FixtureGenerator @('-Scenario', 'ContosoEShop', '-ValidateOnly')
+                $result.ExitCode | Should Not Be 0
+                $result.Output | Should Match 'rating'
+                [IO.File]::WriteAllBytes($fullPath, $originalBytes)
+            }
+        }
+        finally {
+            [IO.File]::WriteAllBytes($fullPath, $originalBytes)
+        }
+    }
+
+    It 'rejects invalid numeric tokens and out-of-range integer fields throughout the datasets' {
+        $cases = @(
+            @{ Path = 'DEMO\ESHOP\sample-data\catalog.json'; Field = 'unitPrice'; Value = $null }
+            @{ Path = 'DEMO\ESHOP\sample-data\catalog.json'; Field = 'stockOnHand'; Value = [decimal]5.4 }
+            @{ Path = 'DEMO\ESHOP\sample-data\catalog.json'; Field = 'stockOnHand'; Value = [decimal]::Parse('5.0', [Globalization.CultureInfo]::InvariantCulture) }
+            @{ Path = 'DEMO\ESHOP\sample-data\catalog.json'; Field = 'reorderPoint'; Value = '5' }
+            @{ Path = 'DEMO\ESHOP\sample-data\catalog.json'; Field = 'leadTimeDays'; Value = $null }
+            @{ Path = 'DEMO\ESHOP\sample-data\catalog.json'; Field = 'stockOnHand'; Value = [long]2147483648 }
+            @{ Path = 'DEMO\ESHOP\sample-data\reviews.json'; Field = 'helpfulVotes'; Value = $true }
+            @{ Path = 'DEMO\ADO-AUTOMATION\data\ado-backlog-eshop.json'; Field = 'priority'; Value = [decimal]2.6 }
+            @{ Path = 'DEMO\ADO-AUTOMATION\data\ado-backlog-eshop.json'; Field = 'priority'; Value = 0 }
+            @{ Path = 'DEMO\ADO-AUTOMATION\data\ado-backlog-eshop.json'; Field = 'storyPoints'; Value = [decimal]2.6; Story = $true }
+            @{ Path = 'DEMO\ADO-AUTOMATION\data\ado-backlog-eshop.json'; Field = 'storyPoints'; Value = $null; Story = $true }
+            @{ Path = 'DEMO\ESHOP\sample-data\orders.json'; Field = 'quantity'; Line = $true; AsString = $true }
+            @{ Path = 'DEMO\ESHOP\sample-data\orders.json'; Field = 'unitPrice'; Line = $true; AsString = $true }
+            @{ Path = 'DEMO\ESHOP\sample-data\orders.json'; Field = 'lineTotal'; Line = $true; AsString = $true }
+            @{ Path = 'DEMO\ESHOP\sample-data\orders.json'; Field = 'subtotal'; AsString = $true }
+            @{ Path = 'DEMO\ESHOP\sample-data\orders.json'; Field = 'tax'; AsString = $true }
+            @{ Path = 'DEMO\ESHOP\sample-data\orders.json'; Field = 'total'; AsString = $true }
+        )
+        foreach ($case in $cases) {
+            $fullPath = Join-Path $script:fixtureRoot $case.Path
+            $originalBytes = [IO.File]::ReadAllBytes($fullPath)
+            try {
+                $items = Read-FixtureArray $case.Path
+                $target = if ($case.Line) { $items[0].lineItems[0] }
+                elseif ($case.Story) { $items | Where-Object { $_.type -eq 'Story' } | Select-Object -First 1 }
+                else { $items[0] }
+                if ($case.AsString) { $target.($case.Field) = [string]$target.($case.Field) }
+                else { $target.($case.Field) = $case.Value }
+                Write-FixtureArray $case.Path $items
+                $result = Invoke-FixtureGenerator @('-Scenario', 'ContosoEShop', '-ValidateOnly')
+                $result.ExitCode | Should Not Be 0
+                $result.Output | Should Match $case.Field
+            }
+            finally {
+                [IO.File]::WriteAllBytes($fullPath, $originalBytes)
+            }
+        }
+    }
+
+    It 'rejects an oversized order quantity even when its arithmetic is otherwise valid' {
+        $path = 'DEMO\ESHOP\sample-data\orders.json'
+        $fullPath = Join-Path $script:fixtureRoot $path
+        $originalBytes = [IO.File]::ReadAllBytes($fullPath)
+        try {
+            $orders = Read-FixtureArray $path
+            $order = $orders[0]
+            $order.lineItems = @($order.lineItems[0])
+            $order.lineItems[0].quantity = [long]2147483648
+            $order.lineItems[0].unitPrice = 0
+            $order.lineItems[0].lineTotal = 0
+            $order.subtotal = 0
+            $order.discount = 0
+            $order.tax = 0
+            $order.total = 0
+            Write-FixtureArray $path $orders
+            $result = Invoke-FixtureGenerator @('-Scenario', 'ContosoEShop', '-ValidateOnly')
+            $result.ExitCode | Should Not Be 0
+            $result.Output | Should Match 'quantity'
+        }
+        finally {
+            [IO.File]::WriteAllBytes($fullPath, $originalBytes)
+        }
+    }
+
+    It 'validates optional line discounts when supplied without rejecting nulls' {
+        $path = 'DEMO\APP\sample-data\seed-orders.json'
+        $fullPath = Join-Path $script:fixtureRoot $path
+        $originalBytes = [IO.File]::ReadAllBytes($fullPath)
+        try {
+            foreach ($case in @(
+                    @{ Field = 'discountPercent'; Value = '3' }
+                    @{ Field = 'discountPercent'; Value = [decimal]100.1 }
+                    @{ Field = 'discountAmount'; Value = $false }
+                    @{ Field = 'discountAmount'; Value = [decimal]-0.01 }
+                    @{ Field = 'DiscountAmount'; Value = $false }
+                )) {
+                $orders = Read-FixtureArray $path
+                $orders[15].lineItems[0] | Add-Member -NotePropertyName $case.Field -NotePropertyValue $case.Value
+                Write-FixtureArray $path $orders
+                $result = Invoke-FixtureGenerator @('-Scenario', 'NorthwindOrderOps', '-ValidateOnly')
+                $result.ExitCode | Should Not Be 0
+                $result.Output | Should Match $case.Field
+                [IO.File]::WriteAllBytes($fullPath, $originalBytes)
+            }
+
+            $orders = Read-FixtureArray $path
+            $orders[15].lineItems[0] | Add-Member -NotePropertyName 'discountPercent' -NotePropertyValue $null
+            $orders[15].lineItems[0] | Add-Member -NotePropertyName 'discountAmount' -NotePropertyValue $null
+            Write-FixtureArray $path $orders
+            (Invoke-FixtureGenerator @('-Scenario', 'NorthwindOrderOps', '-ValidateOnly')).ExitCode | Should Be 0
+
+            $orders[15].lineItems[0].discountPercent = 0
+            $orders[15].lineItems[0].discountAmount = 0
+            Write-FixtureArray $path $orders
+            (Invoke-FixtureGenerator @('-Scenario', 'NorthwindOrderOps', '-ValidateOnly')).ExitCode | Should Be 0
+        }
+        finally {
+            [IO.File]::WriteAllBytes($fullPath, $originalBytes)
+        }
+    }
+
+    It 'checks monetary arithmetic using exact decimal JSON values' {
+        $path = 'DEMO\ESHOP\sample-data\orders.json'
+        $fullPath = Join-Path $script:fixtureRoot $path
+        $originalBytes = [IO.File]::ReadAllBytes($fullPath)
+        try {
+            $orders = Read-FixtureArray $path
+            $order = $orders[0]
+            $order.lineItems = @($order.lineItems[0])
+            $line = $order.lineItems[0]
+            $line.quantity = 1
+            $line.unitPrice = [decimal]::Parse('0.100000000000000001', [Globalization.CultureInfo]::InvariantCulture)
+            $line.lineTotal = [decimal]::Parse('0.100000000000000002', [Globalization.CultureInfo]::InvariantCulture)
+            $order.subtotal = $line.lineTotal
+            $order.discount = [decimal]0
+            $order.tax = [decimal]0.01
+            $order.total = [decimal]::Parse('0.110000000000000002', [Globalization.CultureInfo]::InvariantCulture)
+            Write-FixtureArray $path $orders
+            $result = Invoke-FixtureGenerator @('-Scenario', 'ContosoEShop', '-ValidateOnly')
+            $result.ExitCode | Should Not Be 0
+            $result.Output | Should Match 'arithmetic'
+
+            $line.lineTotal = $line.unitPrice
+            $order.subtotal = $line.unitPrice
+            $order.total = [decimal]::Parse('0.110000000000000001', [Globalization.CultureInfo]::InvariantCulture)
+            Write-FixtureArray $path $orders
+            (Invoke-FixtureGenerator @('-Scenario', 'ContosoEShop', '-ValidateOnly')).ExitCode | Should Be 0
+
+            $order.discount = 'EXCESS_PRECISION'
+            Write-FixtureArray $path $orders
+            $json = [IO.File]::ReadAllText($fullPath).Replace('"EXCESS_PRECISION"', '0.00000000000000000000000000001')
+            [IO.File]::WriteAllText($fullPath, $json, [Text.UTF8Encoding]::new($false))
+            $result = Invoke-FixtureGenerator @('-Scenario', 'ContosoEShop', '-ValidateOnly')
+            $result.ExitCode | Should Not Be 0
+            $result.Output | Should Match 'discount'
+        }
+        finally {
+            [IO.File]::WriteAllBytes($fullPath, $originalBytes)
+        }
+    }
+
+}
+
+Describe 'Dataset generator isolation and assets' {
+    BeforeAll { Initialize-Fixture }
+    AfterAll { Remove-Fixture }
 
     It 'rejects an eShop review referencing a missing product' {
         $script:initialRun.ExitCode | Should Be 0
