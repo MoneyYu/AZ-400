@@ -1,3 +1,4 @@
+using System.Text.RegularExpressions;
 using AngleSharp.Dom;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.WebUtilities;
@@ -50,6 +51,28 @@ public class CheckoutExperimentTests
         Assert.True(query.TryGetValue("variant", out var value), $"No preview variant in {href}.");
         Assert.Equal(variant, value.ToString());
         return href;
+    }
+
+    [Fact]
+    public void Experiment_kql_averages_order_value_per_recorded_sample()
+    {
+        var kql = File.ReadAllText(Path.Combine(RepoPaths.AppRoot, "observability", "kql-queries.kql"));
+        var start = kql.IndexOf("// 8. Checkout A/B", StringComparison.Ordinal);
+        Assert.True(start >= 0, "The checkout A/B query was not found.");
+        var query = kql[start..];
+
+        var count = Regex.Match(query,
+            """(?m)^\s*(?<sample>\w+)\s*=\s*sumif\s*\(\s*metricCount\s*,\s*name\s*==\s*"orderops\.experiment\.order\.value"\s*\)""");
+        Assert.True(count.Success, "Order-value measurement samples are not counted.");
+        var sample = count.Groups["sample"].Value;
+        Assert.Matches($@"(?m)^\s*{Regex.Escape(sample)}\s*=\s*sumif\s*\(\s*{Regex.Escape(sample)}\s*,\s*conversionMeasurements\s*>\s*0\s*\)", query);
+
+        var average = Regex.Match(query,
+            """averageOrderValueUsd\s*=\s*iff\s*\(\s*(?<guard>\w+)\s*==\s*0\s*,\s*0(?:\.0)?\s*,\s*orderValueUsd\s*/\s*(?<divisor>\w+)\s*\)""");
+        Assert.True(average.Success, "The average-order-value expression was not found.");
+        Assert.Equal(sample, average.Groups["guard"].Value);
+        Assert.Equal(sample, average.Groups["divisor"].Value);
+        Assert.NotEqual("convertedSessions", average.Groups["divisor"].Value);
     }
 
     [Fact]

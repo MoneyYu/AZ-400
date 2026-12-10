@@ -87,6 +87,7 @@ requests
 // The app emits one impression and at most one conversion per session per instance.
 // Metric dimensions must be exported; instance restarts/scale-out can duplicate session measurements.
 // The cohort is the sessions with an impression in the window, attributed to the first impression's build.
+// Average order value is per recorded order-value sample, not per distinct converted session.
 let targetExperimentRunId = "q4-demo-01";
 let experimentMetrics = materialize(
     customMetrics
@@ -115,6 +116,7 @@ let outcomes = experimentMetrics
 | summarize
     conversionMeasurements = sumif(metricSum, name == "orderops.experiment.conversions"),
     orderValueUsd = sumif(metricSum, name == "orderops.experiment.order.value"),
+    orderValueSamples = sumif(metricCount, name == "orderops.experiment.order.value"),
     checkoutDurationMs = sumif(metricSum, name == "orderops.experiment.checkout.duration"),
     durationSamples = sumif(metricCount, name == "orderops.experiment.checkout.duration")
   by experimentRunId, variant, sessionId;
@@ -124,12 +126,13 @@ impressionCohort
     sessions = count(),
     convertedSessions = countif(conversionMeasurements > 0),
     orderValueUsd = sumif(orderValueUsd, conversionMeasurements > 0),
+    orderValueSamples = sumif(orderValueSamples, conversionMeasurements > 0),
     checkoutDurationMs = sumif(checkoutDurationMs, conversionMeasurements > 0),
     durationSamples = sumif(durationSamples, conversionMeasurements > 0)
   by experimentRunId, variant, slot, version, gitSha
 | extend
     conversionRatePercent = iff(sessions == 0, 0.0, 100.0 * todouble(convertedSessions) / sessions),
-    averageOrderValueUsd = iff(convertedSessions == 0, 0.0, orderValueUsd / convertedSessions),
+    averageOrderValueUsd = iff(orderValueSamples == 0, 0.0, orderValueUsd / orderValueSamples),
     averageCheckoutDurationMs = iff(durationSamples == 0, 0.0, checkoutDurationMs / durationSamples)
-| project experimentRunId, variant, slot, version, gitSha, sessions, convertedSessions, conversionRatePercent, orderValueUsd, averageOrderValueUsd, averageCheckoutDurationMs
+| project experimentRunId, variant, slot, version, gitSha, sessions, convertedSessions, conversionRatePercent, orderValueUsd, orderValueSamples, averageOrderValueUsd, averageCheckoutDurationMs
 | order by experimentRunId asc, slot asc, variant asc
