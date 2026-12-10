@@ -67,22 +67,30 @@ stages:
                 - download: ciBuild
                   artifact: drop
                 - template: templates/verify-ci-artifact.yml
-                - task: PowerShell@2
-                  displayName: Validate rollout identities
+                - task: AzureCLI@2
+                  displayName: Verify production baseline before canary deployment
                   env:
+                    RESOURCE_GROUP: ${{ parameters.resourceGroup }}
+                    WEB_APP_NAME: ${{ parameters.webAppName }}
+                    PRODUCTION_BASE_URL: ${{ parameters.productionBaseUrl }}
                     BASELINE_SHA: ${{ parameters.expectedBaselineSha }}
+                    BASELINE_VERSION: ${{ parameters.expectedBaselineVersion }}
                     CANDIDATE_SHA: ${{ parameters.expectedCandidateSha }}
                     CI_SOURCE_SHA: $(resources.pipeline.ciBuild.sourceCommit)
                   inputs:
-                    pwsh: true
-                    targetType: inline
-                    script: |
+                    azureSubscription: ${{ parameters.azureServiceConnection }}
+                    scriptType: pscore
+                    scriptLocation: inlineScript
+                    inlineScript: |
+                      $ErrorActionPreference = 'Stop'
                       foreach ($sha in @($env:BASELINE_SHA, $env:CANDIDATE_SHA, $env:CI_SOURCE_SHA)) {
                         if ($sha -notmatch '^[0-9a-fA-F]{40}$') { throw 'Set full baseline and candidate SHAs.' }
                       }
                       if ($env:BASELINE_SHA -ieq $env:CANDIDATE_SHA -or $env:CANDIDATE_SHA -ine $env:CI_SOURCE_SHA) {
                         throw 'Candidate must differ from baseline and match the selected CI run.'
                       }
+                      ./scripts/Assert-DemoProductionBaseline.ps1 -ResourceGroup $env:RESOURCE_GROUP -AppName $env:WEB_APP_NAME `
+                        -BaseUrl $env:PRODUCTION_BASE_URL -ExpectedSha $env:BASELINE_SHA -ExpectedVersion $env:BASELINE_VERSION | Out-Null
                 - template: templates/deploy-webapp-slot.yml
                   parameters:
                     azureServiceConnection: ${{ parameters.azureServiceConnection }}

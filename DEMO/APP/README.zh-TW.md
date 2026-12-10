@@ -207,7 +207,8 @@ candidate SHA 與 baseline version。`03b` 和 `04` 都需設定 `expectedBaseli
 `expectedBaselineVersion`、`expectedCandidateSha`，並選擇 candidate 對應的成功 CI run；
 swap-back 時也須選同一個 candidate run。每個 swap 與導流工作都從 manifest 取得預期的 candidate
 version；探測在 Environment checks 之後於同一個 swap job 啟動，並與 canary histogram 一樣
-拒絕不相符的 version/SHA 配對。
+拒絕不相符的 version/SHA 配對。`04` 部署 ZIP 前會驗證 baseline version，並比對 production
+app 與指定的 version、SHA 配對；缺少、佔位或不相符的 baseline 會阻止部署。
 `04` 失敗時自動清除導流，`action: rollback` 則手動清除；兩種路徑都會抽樣驗證只有
 production 回應。`05` 在部署 digest 前須記錄現有 AKS deployment
 revision 與 baseline SHA；復原時使用該 revision，並在 `aksBaseUrl` 驗證 baseline。兩種動作
@@ -237,19 +238,33 @@ artifact 或 `observability\kql-queries.kql` 中的 query 8；Pipeline 不會即
 
 ### 失敗轉 Bug 的前置條件
 
-執行 `09` 前，請管理員在設定 `AZURE_EXTENSION_DIR=/opt/az400/azure-cli-extensions` 的
-情況下預先安裝已核准的 Azure CLI `azure-devops`、`log-analytics` extensions；也可將
-`azureExtensionDirectory` 設為每個可用 agent 上其他由管理員控管的絕對路徑。目錄**及其內容**
-必須允許 agent 讀取，但不能讓 agent 帳號寫入。課前以 agent 帳號驗證：
+執行 `09` 前，請管理員在每個可用 Linux agent 設定
+`AZURE_EXTENSION_DIR=/opt/az400/azure-cli-extensions`，將已核准的 Azure CLI `azure-devops`、
+`log-analytics` extensions 預先安裝至該固定路徑。請使用本機檔案系統：agent 必須能讀取目錄，但
+不可寫入任何上層目錄、該目錄或其內容，包括透過 ACL 或權限提升寫入；路徑組件與內容均不可
+由 agent 擁有，即使目前為唯讀亦然，因為擁有者可以變更權限；也不可為符號連結，執行期間
+不可並行變更。Agent 需要 `/usr/bin/test`、`/usr/bin/id` 與 GNU `/usr/bin/find`；pipeline
+會在 `AzureCLI@2` 啟動前檢查直接寫入權限、擁有權與連結，但無法偵測權限提升或並行變更。
+extension 目錄下保留的 `.disabled-dev-sources` 路徑不可存在。網路檔案系統的權限檢查
+可能無法反映伺服器端存取，因此不支援。課前以 agent 帳號驗證：
 
 ```sh
-AZURE_EXTENSION_DIR=/opt/az400/azure-cli-extensions AZURE_EXTENSION_USE_DYNAMIC_INSTALL=no az extension show --name azure-devops --output table
-AZURE_EXTENSION_DIR=/opt/az400/azure-cli-extensions AZURE_EXTENSION_USE_DYNAMIC_INSTALL=no az extension show --name log-analytics --output table
+(
+  set -e
+  export AZURE_EXTENSION_DIR=/opt/az400/azure-cli-extensions
+  export AZURE_EXTENSION_SYS_DIR="$AZURE_EXTENSION_DIR"
+  export AZURE_EXTENSION_DEV_SOURCES="$AZURE_EXTENSION_DIR/.disabled-dev-sources"
+  export AZURE_EXTENSION_USE_DYNAMIC_INSTALL=no
+  pwsh -NoProfile -File ./scripts/Test-TrustedExtensionDirectory.ps1 -Path "$AZURE_EXTENSION_DIR"
+  az extension show --name azure-devops --output table
+  az extension show --name log-analytics --output table
+)
 ```
 
-`AzureCLI@2` 使用隔離的 `AZURE_CONFIG_DIR`；此 task 會明確傳入上述 extension 目錄，
-因此只安裝在 agent 預設 `~/.azure/cliextensions` 並不足夠。Pipeline 停用動態安裝；若使用
-hosted agent，必須每次 job 都先準備可信目錄，否則請使用已準備好的 self-hosted agent。
+`AzureCLI@2` 使用隔離的 `AZURE_CONFIG_DIR`；此 task 明確指定上述目錄供 user 與 system
+extensions 使用，並停用 development sources 與動態安裝，因此只安裝在 agent 預設
+`~/.azure/cliextensions` 並不足夠。若使用 hosted agent，每次 job 均須符合此信任邊界，包括
+防止權限提升；否則請使用已準備好的 self-hosted agent。
 請參考 [Azure CLI extension 文件](https://learn.microsoft.com/en-us/cli/azure/azure-cli-extensions-overview)。
 授予 service connection 存取指定 web app 與 workspace 的權限，
 並授予專案 Build Service 在指定 Area Path 與 `Sprint 5` Iteration Path 建立 Bug 的權限。
@@ -257,8 +272,9 @@ Production URL 必須屬於該 app，workspace 與 Application Insights resource
 真實遙測。在獨占時段中，helper 會記錄原診斷值與 sticky 狀態、啟用診斷、送出 1–10 次真實
 HTTP 500，並等待相同 W3C trace 的證據後才建立 Bug。擷取延遲或 sampling 可能導致明確逾時；
 沒有預期證據就不會建立 Bug。Helper 預設有 10 分鐘 workflow deadline 與獨立的 3 分鐘 cleanup
-預算（上限分別為 15 與 5 分鐘），涵蓋於 35 分鐘的 job timeout 中；每次 Azure CLI 呼叫也有
-上限。最後會還原並驗證原設定。若 agent 被強制終止或遠端變更逾時，請檢查 app setting 與
+預算（上限分別為 15 與 5 分鐘），涵蓋於 35 分鐘的 job timeout 中。每次 Azure CLI 呼叫皆有
+上限；HTTP deadline 涵蓋 DNS、連線、標頭及完整回應本文。最後會還原並驗證原設定。
+若 agent 被強制終止或遠端變更逾時，請檢查 app setting 與
 slot-sticky 狀態並依記錄人工還原：已送出的遠端操作可能在 client 逾時後才完成。若 Bug 建立動作
 回報錯誤，重試前先檢查 Boards，避免重複 Bug。
 

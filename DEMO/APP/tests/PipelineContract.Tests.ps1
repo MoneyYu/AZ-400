@@ -958,7 +958,73 @@ Describe 'A/B experiment traffic' {
     }
 }
 
-Describe 'Test-to-Bug feedback safety' -Tags 'FixRound1' {
+function Start-DelayedBodyServer([string]$Directory, [int]$DelayMilliseconds, [int]$StatusCode) {
+    $portFile = Join-Path $Directory 'port'
+    $headerFile = Join-Path $Directory 'headers-sent'
+    $methodFile = Join-Path $Directory 'method'
+    $stopFile = Join-Path $Directory 'stop'
+    $job = Start-Job -ArgumentList $portFile, $headerFile, $methodFile, $stopFile, $DelayMilliseconds, $StatusCode -ScriptBlock {
+        param($portFile, $headerFile, $methodFile, $stopFile, $delay, $status)
+        $listener = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
+        $listener.Start()
+        [IO.File]::WriteAllText($portFile, [string]$listener.LocalEndpoint.Port)
+        try {
+            while (-not $listener.Pending()) {
+                if (Test-Path -LiteralPath $stopFile) { return }
+                Start-Sleep -Milliseconds 20
+            }
+            $client = $listener.AcceptTcpClient()
+            try {
+                $stream = $client.GetStream()
+                $stream.ReadTimeout = 5000
+                $reader = [IO.StreamReader]::new($stream, [Text.Encoding]::ASCII, $false, 1024, $true)
+                $request = $reader.ReadLine()
+                [IO.File]::WriteAllText($methodFile, $request.Split(' ')[0])
+                do { $line = $reader.ReadLine() } while ($line)
+                $body = [Text.Encoding]::UTF8.GetBytes('{"ok":true}')
+                $header = [Text.Encoding]::ASCII.GetBytes("HTTP/1.1 $status Test`r`nContent-Type: application/json`r`nContent-Length: $($body.Length)`r`nConnection: close`r`n`r`n")
+                $stream.Write($header, 0, $header.Length)
+                $stream.Flush()
+                [IO.File]::WriteAllText($headerFile, 'sent')
+                $clock = [Diagnostics.Stopwatch]::StartNew()
+                while ($clock.ElapsedMilliseconds -lt $delay -and -not (Test-Path -LiteralPath $stopFile)) {
+                    Start-Sleep -Milliseconds 20
+                }
+                if (-not (Test-Path -LiteralPath $stopFile)) {
+                    try { $stream.Write($body, 0, $body.Length); $stream.Flush() } catch { }
+                }
+            }
+            finally { $client.Dispose() }
+        }
+        finally { $listener.Stop() }
+    }
+    $deadline = (Get-Date).AddSeconds(10)
+    while (-not (Test-Path -LiteralPath $portFile) -and (Get-Date) -lt $deadline) {
+        if ($job.State -ne 'Running') { break }
+        Start-Sleep -Milliseconds 50
+    }
+    if (-not (Test-Path -LiteralPath $portFile)) {
+        [IO.File]::WriteAllText($stopFile, '')
+        if (-not (Wait-Job $job -Timeout 5)) { Stop-Job $job -ErrorAction SilentlyContinue }
+        Remove-Job $job -Force
+        throw 'Delayed-body test server did not start.'
+    }
+    [pscustomobject]@{
+        Job = $job
+        Port = [int](Get-Content -LiteralPath $portFile -Raw)
+        HeaderFile = $headerFile
+        MethodFile = $methodFile
+        StopFile = $stopFile
+    }
+}
+
+function Stop-DelayedBodyServer($Server) {
+    [IO.File]::WriteAllText($Server.StopFile, '')
+    if (-not (Wait-Job $Server.Job -Timeout 5)) { Stop-Job $Server.Job -ErrorAction SilentlyContinue }
+    Remove-Job $Server.Job -Force
+}
+
+Describe 'Test-to-Bug feedback safety' -Tags 'FixRound1', 'FixRound2' {
     function global:az {
         $arguments = @($args)
         $global:LASTEXITCODE = 0
@@ -1066,6 +1132,83 @@ Describe 'Test-to-Bug feedback safety' -Tags 'FixRound1' {
                 $output = @(& az @Arguments)
                 [pscustomobject]@{ ExitCode = $global:LASTEXITCODE; StandardOutput = ($output -join "`n") }
             }
+            HttpInvoker = {
+                param([string]$Uri, [string]$Method, [hashtable]$Headers, [string]$Body, [int]$TimeoutMilliseconds)
+                $global:FeedbackFixture.HttpTimeouts.Add($TimeoutMilliseconds)
+                if ($Uri -like '*/health/ready*') {
+                    if ($global:FeedbackFixture.ReadinessDelayMilliseconds -gt 0) {
+                        Start-Sleep -Milliseconds $global:FeedbackFixture.ReadinessDelayMilliseconds
+                    }
+                    return [pscustomobject]@{ StatusCode = 200; Body = '{"status":"healthy"}' }
+                }
+                if ($Uri -like '*/api/info*') {
+                    $info = @{
+                        slot = 'production'
+                        diagnostics = @{ enabled = $global:FeedbackFixture.DiagnosticsEnabled }
+                        mode = @{ azureMonitor = $true }
+                    } | ConvertTo-Json -Depth 10 -Compress
+                    return [pscustomobject]@{ StatusCode = 200; Body = $info }
+                }
+                if ($Uri -like '*/api/diagnostics/simulate*') {
+                    $global:FeedbackFixture.TraceParents.Add([string]$Headers['traceparent'])
+                    return [pscustomobject]@{ StatusCode = $global:FeedbackFixture.FaultStatus; Body = '{}' }
+                }
+                throw "Unexpected HTTP request in feedback test: $Uri"
+            }
+        }
+    }
+
+    function Test-StalledFeedback([string]$Method) {
+        $directory = Join-Path $PSScriptRoot ('.pipeline-contract-' + [guid]::NewGuid().ToString('N'))
+        New-Item -ItemType Directory -Path $directory | Out-Null
+        $server = $null
+        try {
+            $status = if ($Method -eq 'GET') { 200 } else { 500 }
+            $server = Start-DelayedBodyServer $directory 12000 $status
+            $parameters = New-FeedbackParameters
+            $parameters.WorkflowTimeoutSeconds = 3
+            $parameters.CleanupTimeoutSeconds = 10
+            $defaultHttpInvoker = $parameters.HttpInvoker
+            $boundedHttp = Join-Path $scriptRoot 'Invoke-BoundedHttp.ps1'
+            $loopbackUri = "http://127.0.0.1:$($server.Port)/test"
+            $target = if ($Method -eq 'GET') { '*/health/ready*' } else { '*/api/diagnostics/simulate*' }
+            $global:FeedbackLoopbackFailure = ''
+            $parameters.HttpInvoker = {
+                param([string]$Uri, [string]$Method, [hashtable]$Headers, [string]$Body, [int]$TimeoutMilliseconds)
+                if ($Uri -like $target) {
+                    try {
+                        & $boundedHttp -Uri $loopbackUri -Method $Method -Headers $Headers -Body $Body `
+                            -TimeoutMilliseconds $TimeoutMilliseconds
+                    }
+                    catch {
+                        $global:FeedbackLoopbackFailure = $_.Exception.Message
+                        throw
+                    }
+                }
+                else {
+                    & $defaultHttpInvoker -Uri $Uri -Method $Method -Headers $Headers -Body $Body `
+                        -TimeoutMilliseconds $TimeoutMilliseconds
+                }
+            }.GetNewClosure()
+            $clock = [Diagnostics.Stopwatch]::StartNew()
+            $rejected = $false
+            try { & (Join-Path $scriptRoot 'Invoke-DemoBugFeedback.ps1') @parameters | Out-Null }
+            catch { $rejected = $true }
+            $clock.Stop()
+            $rejected | Should Be $true
+            (Test-Path -LiteralPath $server.HeaderFile) | Should Be $true
+            (Get-Content -LiteralPath $server.MethodFile -Raw) | Should Be $Method
+            $global:FeedbackLoopbackFailure | Should Match '(?i)timed out'
+            ($clock.Elapsed.TotalSeconds -lt 10) | Should Be $true
+            ($global:FeedbackFixture.Writes -ge 2) | Should Be $true
+            $global:FeedbackFixture.Value | Should Be 'false'
+            ($global:FeedbackFixture.StickyNames -contains 'Diagnostics__EnableSimulation') | Should Be $true
+            $global:FeedbackFixture.Bugs | Should Be 0
+        }
+        finally {
+            if ($server) { Stop-DelayedBodyServer $server }
+            Remove-Item -LiteralPath $directory -Recurse -Force -ErrorAction SilentlyContinue
+            Remove-Variable FeedbackLoopbackFailure -Scope Global -ErrorAction SilentlyContinue
         }
     }
 
@@ -1077,6 +1220,7 @@ Describe 'Test-to-Bug feedback safety' -Tags 'FixRound1' {
         $global:FeedbackFixture = @{
             Calls = [Collections.Generic.List[string]]::new()
             Timeouts = [Collections.Generic.List[int]]::new()
+            HttpTimeouts = [Collections.Generic.List[int]]::new()
             QuerySequence = [Collections.Generic.Queue[int]]::new()
             StickyNames = [Collections.ArrayList]@('KeepSticky', 'Diagnostics__EnableSimulation')
             TraceParents = [Collections.Generic.List[string]]::new()
@@ -1084,29 +1228,6 @@ Describe 'Test-to-Bug feedback safety' -Tags 'FixRound1' {
             Host = 'app.example.invalid'; MissingExtension = ''; FaultStatus = 500
             DiagnosticsEnabled = $true; Query = ''; QueryJson = $null; BugArguments = @(); RestoredSlotProperties = $null
             ReadinessDelayMilliseconds = 0
-        }
-        Mock Invoke-WebRequest {
-            if ($Uri -like '*/health/ready*') {
-                if ($global:FeedbackFixture.ReadinessDelayMilliseconds -gt 0) {
-                    Start-Sleep -Milliseconds $global:FeedbackFixture.ReadinessDelayMilliseconds
-                }
-                return [pscustomobject]@{ StatusCode = 200 }
-            }
-            if ($Uri -like '*/api/diagnostics/simulate*') {
-                $global:FeedbackFixture.TraceParents.Add([string]$Headers['traceparent'])
-                return [pscustomobject]@{ StatusCode = $global:FeedbackFixture.FaultStatus }
-            }
-            throw "Unexpected HTTP request in feedback test: $Uri"
-        }
-        Mock Invoke-RestMethod {
-            if ($Uri -like '*/api/info*') {
-                return [pscustomobject]@{
-                    slot = 'production'
-                    diagnostics = [pscustomobject]@{ enabled = $global:FeedbackFixture.DiagnosticsEnabled }
-                    mode = [pscustomobject]@{ azureMonitor = $true }
-                }
-            }
-            throw "Unexpected REST request in feedback test: $Uri"
         }
     }
     AfterEach {
@@ -1123,6 +1244,7 @@ Describe 'Test-to-Bug feedback safety' -Tags 'FixRound1' {
         & $helper @parameters | Out-Null
         $global:FeedbackFixture.Bugs | Should Be 1
         ($global:FeedbackFixture.Timeouts | Where-Object { $_ -le 0 -or $_ -gt 45000 }).Count | Should Be 0
+        ($global:FeedbackFixture.HttpTimeouts | Where-Object { $_ -le 0 -or $_ -gt 30000 }).Count | Should Be 0
         $global:FeedbackFixture.Value | Should Be 'false'
         ($global:FeedbackFixture.StickyNames -contains 'Diagnostics__EnableSimulation') | Should Be $true
         $global:FeedbackFixture.TraceParents.Count | Should Be 3
@@ -1219,6 +1341,14 @@ Describe 'Test-to-Bug feedback safety' -Tags 'FixRound1' {
         ($global:FeedbackFixture.Writes -ge 2) | Should Be $true
         $global:FeedbackFixture.Value | Should Be 'false'
         $global:FeedbackFixture.Bugs | Should Be 0
+    }
+
+    It 'restores diagnostics after a readiness GET stalls in the response body' {
+        Test-StalledFeedback 'GET'
+    }
+
+    It 'restores diagnostics after a diagnostic POST stalls in the response body' {
+        Test-StalledFeedback 'POST'
     }
 
     It 'restores an absent production setting without un-sticking another slot' {
@@ -1379,10 +1509,249 @@ Describe 'Fix round 1 pipeline contracts' -Tags 'FixRound1' {
 
     It 'points AzureCLI at an explicit trusted extension directory with dynamic install disabled' {
         $pipeline = Read-PipelineText '09-ci-test-bug-feedback.yml'
-        $pipeline | Should Match 'name:\s*azureExtensionDirectory'
-        $pipeline | Should Match 'default:\s*/opt/az400/azure-cli-extensions'
-        $pipeline | Should Match 'AZURE_EXTENSION_DIR:\s*\$\{\{\s*parameters\.azureExtensionDirectory\s*\}\}'
+        $pipeline | Should Not Match 'azureExtensionDirectory'
+        ([regex]::Matches($pipeline, '(?m)^\s*AZURE_EXTENSION_DIR:\s*/opt/az400/azure-cli-extensions\s*$')).Count | Should Be 2
+        $pipeline | Should Match 'Test-TrustedExtensionDirectory\.ps1'
         $pipeline | Should Match "AZURE_EXTENSION_USE_DYNAMIC_INSTALL:\s*'no'"
+    }
+}
+
+Describe 'Fix round 2 HTTP deadlines' -Tags 'FixRound2' {
+    It 'cancels GET and POST when headers arrive but the response body stalls' {
+        foreach ($method in @('GET', 'POST')) {
+            $directory = Join-Path $PSScriptRoot ('.pipeline-contract-' + [guid]::NewGuid().ToString('N'))
+            New-Item -ItemType Directory -Path $directory | Out-Null
+            $server = $null
+            try {
+                $server = Start-DelayedBodyServer $directory 5000 200
+                $clock = [Diagnostics.Stopwatch]::StartNew()
+                $timedOut = $false
+                try {
+                    & (Join-Path $scriptRoot 'Invoke-BoundedHttp.ps1') `
+                        -Uri "http://127.0.0.1:$($server.Port)/test" -Method $method `
+                        -Body '{"fault":"http500"}' -TimeoutMilliseconds 1000 | Out-Null
+                }
+                catch { $timedOut = $_.Exception.Message -match '(?i)timed out' }
+                $clock.Stop()
+                (Test-Path -LiteralPath $server.HeaderFile) | Should Be $true
+                (Get-Content -LiteralPath $server.MethodFile -Raw) | Should Be $method
+                $timedOut | Should Be $true
+                ($clock.Elapsed.TotalSeconds -lt 4) | Should Be $true
+            }
+            finally {
+                if ($server) { Stop-DelayedBodyServer $server }
+                Remove-Item -LiteralPath $directory -Recurse -Force -ErrorAction SilentlyContinue
+            }
+        }
+    }
+
+    It 'returns a completed HTTP 500 response body for the controlled POST' {
+        $directory = Join-Path $PSScriptRoot ('.pipeline-contract-' + [guid]::NewGuid().ToString('N'))
+        New-Item -ItemType Directory -Path $directory | Out-Null
+        $server = $null
+        try {
+            $server = Start-DelayedBodyServer $directory 0 500
+            $response = & (Join-Path $scriptRoot 'Invoke-BoundedHttp.ps1') `
+                -Uri "http://127.0.0.1:$($server.Port)/test" -Method POST `
+                -Body '{"fault":"http500"}' -TimeoutMilliseconds 5000
+            $response.StatusCode | Should Be 500
+            $response.Body | Should Be '{"ok":true}'
+            (Get-Content -LiteralPath $server.MethodFile -Raw) | Should Be 'POST'
+        }
+        finally {
+            if ($server) { Stop-DelayedBodyServer $server }
+            Remove-Item -LiteralPath $directory -Recurse -Force -ErrorAction SilentlyContinue
+        }
+    }
+
+    It 'uses the body-bounded HTTP helper for every feedback request' {
+        $helper = Get-Content -Raw (Join-Path $scriptRoot 'Invoke-DemoBugFeedback.ps1')
+        $helper | Should Match 'Invoke-BoundedHttp\.ps1'
+        $helper | Should Not Match '\bInvoke-(WebRequest|RestMethod)\b'
+        $helper | Should Match 'Get-RemainingMilliseconds'
+    }
+}
+
+Describe 'Fix round 2 trusted extension path' -Tags 'FixRound2' {
+    It 'uses a fixed extension path and checks it before AzureCLI starts' {
+        $pipeline = Read-PipelineText '09-ci-test-bug-feedback.yml'
+        $pipeline | Should Not Match 'azureExtensionDirectory'
+        ([regex]::Matches($pipeline, '(?m)^\s*AZURE_EXTENSION_DIR:\s*/opt/az400/azure-cli-extensions\s*$')).Count | Should Be 2
+        $guard = $pipeline.IndexOf('Test-TrustedExtensionDirectory.ps1')
+        ($guard -ge 0) | Should Be $true
+        $guard | Should BeLessThan $pipeline.IndexOf('- task: AzureCLI@2')
+        $pipeline | Should Match "AZURE_EXTENSION_USE_DYNAMIC_INSTALL:\s*'no'"
+    }
+
+    It 'pins system extension discovery and disables development extension sources' {
+        $pipeline = Read-PipelineText '09-ci-test-bug-feedback.yml'
+        ([regex]::Matches($pipeline, '(?m)^\s*AZURE_EXTENSION_SYS_DIR:\s*/opt/az400/azure-cli-extensions\s*$')).Count | Should Be 1
+        ([regex]::Matches($pipeline, '(?m)^\s*AZURE_EXTENSION_DEV_SOURCES:\s*/opt/az400/azure-cli-extensions/\.disabled-dev-sources\s*$')).Count | Should Be 1
+    }
+
+    It 'rejects an existing reserved development extension source' {
+        $directory = Join-Path $PSScriptRoot ('.pipeline-contract-' + [guid]::NewGuid().ToString('N'))
+        try {
+            New-Item -ItemType Directory -Path (Join-Path $directory '.disabled-dev-sources') -Force | Out-Null
+            $rejected = $false
+            try {
+                & (Join-Path $scriptRoot 'Test-TrustedExtensionDirectory.ps1') -Path $directory `
+                    -WritableProbe { param($Path) $false } -OwnerProbe { param($Path) $false } `
+                    -TreeProbe { param($Path) $null }
+            }
+            catch { $rejected = $_.Exception.Message -match '(?i)development.*exist' }
+            $rejected | Should Be $true
+        }
+        finally { Remove-Item -LiteralPath $directory -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+
+    It 'rejects writable ancestors and writable or linked extension contents' {
+        $helper = Join-Path $scriptRoot 'Test-TrustedExtensionDirectory.ps1'
+        $writable = $false
+        try {
+            & $helper -Path $PSScriptRoot -WritableProbe { param($Path) $true } `
+                -OwnerProbe { param($Path) $false } -TreeProbe { param($Path) $null }
+        }
+        catch { $writable = $_.Exception.Message -match '(?i)writ' }
+        $writable | Should Be $true
+        $unsafeTree = $false
+        try {
+            & $helper -Path $PSScriptRoot -WritableProbe { param($Path) $false } `
+                -OwnerProbe { param($Path) $false } -TreeProbe { param($Path) Join-Path $Path 'unsafe.py' }
+        }
+        catch { $unsafeTree = $_.Exception.Message -match '(?i)writ|link|trust' }
+        $unsafeTree | Should Be $true
+    }
+
+    It 'rejects agent-owned read-only paths and checks ownership throughout the tree' {
+        $helper = Join-Path $scriptRoot 'Test-TrustedExtensionDirectory.ps1'
+        $owned = $false
+        try {
+            & $helper -Path $PSScriptRoot -WritableProbe { param($Path) $false } `
+                -OwnerProbe { param($Path) $true } -TreeProbe { param($Path) $null }
+        }
+        catch { $owned = $_.Exception.Message -match '(?i)owned by the agent' }
+        $owned | Should Be $true
+        $source = Get-Content -LiteralPath $helper -Raw
+        $source | Should Match '(?m)\$unsafe = & /usr/bin/find[^\r\n]*-uid \$agentUid'
+    }
+
+    It 'accepts only a fully qualified directory with safe ancestors and contents' {
+        $helper = Join-Path $scriptRoot 'Test-TrustedExtensionDirectory.ps1'
+        $relativeRejected = $false
+        try {
+            & $helper -Path 'relative-extension-directory' -WritableProbe { param($Path) $false } `
+                -OwnerProbe { param($Path) $false } -TreeProbe { param($Path) $null }
+        }
+        catch { $relativeRejected = $_.Exception.Message -match '(?i)absolute' }
+        $relativeRejected | Should Be $true
+        $missingRejected = $false
+        try {
+            $missing = Join-Path $PSScriptRoot ('.missing-extension-' + [guid]::NewGuid().ToString('N'))
+            & $helper -Path $missing -WritableProbe { param($Path) $false } `
+                -OwnerProbe { param($Path) $false } -TreeProbe { param($Path) $null }
+        }
+        catch { $missingRejected = $_.Exception.Message -match '(?i)exist' }
+        $missingRejected | Should Be $true
+        $global:CheckedExtensionPaths = [Collections.Generic.List[string]]::new()
+        try {
+            & $helper -Path $PSScriptRoot -WritableProbe {
+                param($Path) $global:CheckedExtensionPaths.Add($Path); $false
+            } -OwnerProbe { param($Path) $false } -TreeProbe { param($Path) $null }
+            ($global:CheckedExtensionPaths.Count -ge 2) | Should Be $true
+        }
+        finally { Remove-Variable CheckedExtensionPaths -Scope Global -ErrorAction SilentlyContinue }
+    }
+}
+
+Describe 'Fix round 2 canary baseline preflight' -Tags 'FixRound2' {
+    function global:az {
+        $global:CanaryBaselineFixture.Calls++
+        $global:LASTEXITCODE = 0
+        ConvertTo-Json -InputObject @($global:CanaryBaselineFixture.AssignedHost) -Compress
+    }
+
+    BeforeEach {
+        $global:CanaryBaselineFixture = @{
+            Calls = 0
+            AssignedHost = 'app.example.invalid'
+            Version = '1.1.42'
+            Sha = '0123456789abcdef0123456789abcdef01234567'
+        }
+        Mock Invoke-RestMethod {
+            [pscustomobject]@{
+                version = $global:CanaryBaselineFixture.Version
+                gitSha = $global:CanaryBaselineFixture.Sha
+                slot = 'production'
+            }
+        }
+    }
+    AfterEach { Remove-Variable CanaryBaselineFixture -Scope Global -ErrorAction SilentlyContinue }
+    AfterAll { Remove-Item Function:\az -Force -ErrorAction SilentlyContinue }
+
+    It 'requires production baseline verification before the canary ZIP deployment' {
+        $text = Read-PipelineText '04-cd-canary-progressive.yml'
+        $start = $text.IndexOf('- stage: DeployCanary')
+        $end = $text.IndexOf('- stage: Canary10')
+        $section = $text.Substring($start, $end - $start)
+        $section | Should Match 'BASELINE_VERSION:\s*\$\{\{\s*parameters\.expectedBaselineVersion\s*\}\}'
+        $preflight = $section.IndexOf('Assert-DemoProductionBaseline.ps1')
+        ($preflight -ge 0) | Should Be $true
+        $preflight | Should BeLessThan $section.IndexOf('templates/deploy-webapp-slot.yml')
+        $section | Should Match '-ExpectedVersion \$env:BASELINE_VERSION'
+    }
+
+    It 'rejects missing and placeholder baseline versions before looking up the app' {
+        $helper = Join-Path $scriptRoot 'Assert-DemoProductionBaseline.ps1'
+        foreach ($version in @('', ' ', '<baseline-version>', 'auto')) {
+            $rejected = $false
+            try {
+                & $helper -ResourceGroup classroom -AppName classroomapp -BaseUrl 'https://app.example.invalid' `
+                    -ExpectedSha $global:CanaryBaselineFixture.Sha -ExpectedVersion $version -RetryCount 1 -RetrySeconds 0
+            }
+            catch { $rejected = $_.Exception.Message -match '(?i)version' }
+            $rejected | Should Be $true
+        }
+        $global:CanaryBaselineFixture.Calls | Should Be 0
+    }
+
+    It 'accepts the exact baseline pair and rejects another version for the same SHA' {
+        $helper = Join-Path $scriptRoot 'Assert-DemoProductionBaseline.ps1'
+        $parameters = @{
+            ResourceGroup = 'classroom'; AppName = 'classroomapp'; BaseUrl = 'https://app.example.invalid'
+            ExpectedSha = $global:CanaryBaselineFixture.Sha; ExpectedVersion = '1.1.42'
+            RetryCount = 1; RetrySeconds = 0
+        }
+        & $helper @parameters | Out-Null
+        $global:CanaryBaselineFixture.Version = '1.1.43'
+        $rejected = $false
+        try { & $helper @parameters | Out-Null }
+        catch { $rejected = $_.Exception.Message -match '(?i)version' }
+        $rejected | Should Be $true
+    }
+
+    It 'rejects another full SHA for the specified baseline version' {
+        $helper = Join-Path $scriptRoot 'Assert-DemoProductionBaseline.ps1'
+        $global:CanaryBaselineFixture.Sha = '1' * 40
+        $rejected = $false
+        try {
+            & $helper -ResourceGroup classroom -AppName classroomapp -BaseUrl 'https://app.example.invalid' `
+                -ExpectedSha ('2' * 40) -ExpectedVersion '1.1.42' -RetryCount 1 -RetrySeconds 0
+        }
+        catch { $rejected = $_.Exception.Message -match '(?i)SHA' }
+        $rejected | Should Be $true
+    }
+
+    It 'rejects a production URL not assigned to the selected app' {
+        $helper = Join-Path $scriptRoot 'Assert-DemoProductionBaseline.ps1'
+        $global:CanaryBaselineFixture.AssignedHost = 'another.example.invalid'
+        $rejected = $false
+        try {
+            & $helper -ResourceGroup classroom -AppName classroomapp -BaseUrl 'https://app.example.invalid' `
+                -ExpectedSha $global:CanaryBaselineFixture.Sha -ExpectedVersion '1.1.42' -RetryCount 1 -RetrySeconds 0
+        }
+        catch { $rejected = $_.Exception.Message -match '(?i)hostname' }
+        $rejected | Should Be $true
     }
 }
 

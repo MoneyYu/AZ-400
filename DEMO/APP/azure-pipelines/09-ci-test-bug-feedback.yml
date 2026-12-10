@@ -37,9 +37,6 @@ parameters:
   - name: faultCount
     type: number
     default: 3
-  - name: azureExtensionDirectory
-    type: string
-    default: /opt/az400/azure-cli-extensions
   - name: agentPool
     type: string
     default: AZ400-SelfHosted-Sandbox
@@ -68,6 +65,11 @@ stages:
             displayName: Validate service connection
             env:
               SERVICE_CONNECTION: ${{ parameters.azureServiceConnection }}
+          - pwsh: |
+              ./scripts/Test-TrustedExtensionDirectory.ps1 -Path $env:AZURE_EXTENSION_DIR
+            displayName: Validate trusted Azure CLI extensions
+            env:
+              AZURE_EXTENSION_DIR: /opt/az400/azure-cli-extensions
           - task: AzureCLI@2
             displayName: Run evidence-backed feedback
             env:
@@ -82,10 +84,13 @@ stages:
               INSIGHTS_RESOURCE_ID: ${{ parameters.appInsightsResourceId }}
               FAULT_COUNT: ${{ parameters.faultCount }}
               AZURE_DEVOPS_EXT_PAT: $(System.AccessToken)
-              AZURE_EXTENSION_DIR: ${{ parameters.azureExtensionDirectory }}
+              AZURE_EXTENSION_DIR: /opt/az400/azure-cli-extensions
+              AZURE_EXTENSION_SYS_DIR: /opt/az400/azure-cli-extensions
+              AZURE_EXTENSION_DEV_SOURCES: /opt/az400/azure-cli-extensions/.disabled-dev-sources
               AZURE_EXTENSION_USE_DYNAMIC_INSTALL: 'no'
             inputs:
               azureSubscription: ${{ parameters.azureServiceConnection }}
+              useGlobalConfig: false
               scriptType: pscore
               scriptLocation: inlineScript
               inlineScript: |

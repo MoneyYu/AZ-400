@@ -223,10 +223,13 @@ version. Set `expectedBaselineSha`, `expectedBaselineVersion`, and `expectedCand
 `03b` and `04`; select the candidate's successful CI run, including for swap-back. Its manifest
 provides the expected candidate version in every swap and routing job. The probe starts inside the
 swap job after Environment checks; it and the canary histogram reject mismatched version/SHA pairs.
-`04` failures automatically clear routing, while `action: rollback` clears it manually; both verify
-sampled production-only responses. For `05`, record the existing AKS deployment revision and
-baseline SHA before deploying the digest; rollback uses that revision and verifies the baseline at
-`aksBaseUrl`. The agent needs `kubectl` for both actions and `kustomize` for deploy.
+Before deploying the ZIP, `04` validates the baseline version and checks the production app's
+version and SHA against the specified pair; a missing, placeholder, or mismatched baseline stops
+the deployment. `04` failures automatically clear routing, while `action: rollback` clears it
+manually; both verify sampled production-only responses. For `05`, record the existing AKS
+deployment revision and baseline SHA before deploying the digest; rollback uses that revision and
+verifies the baseline at `aksBaseUrl`. The agent needs `kubectl` for both actions and `kustomize` for
+deploy.
 For `06`, the default `validate` action does not compile the service-connection-dependent Plan stage;
 only an explicitly selected `plan` compiles it, and PR runs still cannot execute it.
 
@@ -255,20 +258,36 @@ Restore the two original app settings manually, including whether each was absen
 ### Failure-to-Bug prerequisites
 
 For `09`, an administrator must preinstall approved Azure CLI `azure-devops` and `log-analytics`
-extensions with `AZURE_EXTENSION_DIR` set to `/opt/az400/azure-cli-extensions`, or set
-`azureExtensionDirectory` to another absolute, administrator-controlled path on every eligible
-agent. The directory **and its contents** must be readable by the agent but not writable by the
-agent account. Verify from the agent account, before the class:
+extensions with `AZURE_EXTENSION_DIR=/opt/az400/azure-cli-extensions` on every eligible Linux agent.
+Use a local filesystem: the agent must be able to read the directory but must not be able to write
+its ancestors, the directory, or any of its contents, including through ACLs or privilege escalation.
+None may be owned by the agent, even if currently read-only: an owner can change permissions.
+No component or content may be a symbolic link. Do not allow concurrent changes during the job. The
+agent needs `/usr/bin/test`, `/usr/bin/id`, and GNU `/usr/bin/find`; the pipeline checks direct write
+access, ownership, and links before `AzureCLI@2` starts, but cannot detect privilege escalation or
+concurrent changes. The reserved `.disabled-dev-sources` path under the extension directory must
+not exist. Network filesystems are unsupported because their permission checks may not reflect
+server-side access.
+Verify from the agent account, before the class:
 
 ```sh
-AZURE_EXTENSION_DIR=/opt/az400/azure-cli-extensions AZURE_EXTENSION_USE_DYNAMIC_INSTALL=no az extension show --name azure-devops --output table
-AZURE_EXTENSION_DIR=/opt/az400/azure-cli-extensions AZURE_EXTENSION_USE_DYNAMIC_INSTALL=no az extension show --name log-analytics --output table
+(
+  set -e
+  export AZURE_EXTENSION_DIR=/opt/az400/azure-cli-extensions
+  export AZURE_EXTENSION_SYS_DIR="$AZURE_EXTENSION_DIR"
+  export AZURE_EXTENSION_DEV_SOURCES="$AZURE_EXTENSION_DIR/.disabled-dev-sources"
+  export AZURE_EXTENSION_USE_DYNAMIC_INSTALL=no
+  pwsh -NoProfile -File ./scripts/Test-TrustedExtensionDirectory.ps1 -Path "$AZURE_EXTENSION_DIR"
+  az extension show --name azure-devops --output table
+  az extension show --name log-analytics --output table
+)
 ```
 
 `AzureCLI@2` uses an isolated `AZURE_CONFIG_DIR`; the task explicitly passes this extension
-directory, so extensions installed only in the agent's default `~/.azure/cliextensions` are not
-enough. Dynamic installation is disabled. A hosted agent must be provisioned with the trusted
-directory for each job or use a prepared self-hosted agent. See the
+directory for both user and system extensions and disables development sources and dynamic
+installation. Extensions installed only in the agent's default `~/.azure/cliextensions` are not
+enough. A hosted agent must meet this trust boundary in each job, including preventing privilege
+escalation, or use a prepared self-hosted agent. See the
 [Azure CLI extension documentation](https://learn.microsoft.com/en-us/cli/azure/azure-cli-extensions-overview).
 Grant the service connection access to the named web app and workspace,
 and grant the project Build Service permission to create Bugs in the supplied Area Path and
@@ -278,8 +297,9 @@ helper records the prior diagnostics value and sticky status, enables it, sends 
 then waits for matching W3C trace evidence before creating a Bug. Delayed ingestion or sampling can
 cause an explicit timeout; no Bug is created without the expected evidence. The helper uses a
 10-minute workflow deadline and a separate 3-minute cleanup budget by default (maximum 15 and
-5 minutes), within a 35-minute job timeout; individual Azure CLI calls are also bounded. Finally
-it restores and verifies the original setting. If the agent is forcibly terminated or a remote
+5 minutes), within a 35-minute job timeout. Individual Azure CLI calls are bounded; HTTP deadlines
+cover DNS, connection, headers, and the complete response body. Finally it restores and verifies the
+original setting. If the agent is forcibly terminated or a remote
 mutation times out, inspect and restore the recorded app setting and slot-sticky status manually:
 a submitted remote operation may still finish after a client timeout. If Bug creation returned an
 error, check Boards before retrying to avoid duplicates.

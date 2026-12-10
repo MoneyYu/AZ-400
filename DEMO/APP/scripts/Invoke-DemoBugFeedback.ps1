@@ -17,7 +17,8 @@ param(
     [ValidateRange(1, 900)] [int] $WorkflowTimeoutSeconds = 600,
     [ValidateRange(1, 300)] [int] $CleanupTimeoutSeconds = 180,
     [ValidateRange(1, 120)] [int] $CommandTimeoutSeconds = 45,
-    [Parameter(DontShow)] [scriptblock] $AzureCliInvoker
+    [Parameter(DontShow)] [scriptblock] $AzureCliInvoker,
+    [Parameter(DontShow)] [scriptblock] $HttpInvoker
 )
 
 Set-StrictMode -Version Latest
@@ -90,10 +91,6 @@ function Get-RemainingMilliseconds {
     return [int]$remaining
 }
 
-function Get-HttpTimeoutSeconds([int]$MaximumSeconds) {
-    return [Math]::Max(1, [Math]::Min($MaximumSeconds, [Math]::Ceiling((Get-RemainingMilliseconds) / 1000.0)))
-}
-
 function Wait-WithinBudget([int]$Seconds) {
     if ($Seconds -gt 0) {
         $delay = [Math]::Min($Seconds * 1000, (Get-RemainingMilliseconds))
@@ -116,6 +113,26 @@ function Invoke-Az([string[]]$Arguments) {
         throw 'Azure CLI command failed; inspect the operation and permissions before retrying.'
     }
     return [string]$commandResult.StandardOutput
+}
+
+function Invoke-FeedbackHttp {
+    param(
+        [string]$Uri,
+        [string]$Method = 'GET',
+        [hashtable]$Headers = @{},
+        [string]$Body = '',
+        [int]$MaximumSeconds
+    )
+    $timeout = [Math]::Min($MaximumSeconds * 1000, (Get-RemainingMilliseconds))
+    if ($HttpInvoker) {
+        $httpResult = & $HttpInvoker -Uri $Uri -Method $Method -Headers $Headers -Body $Body -TimeoutMilliseconds $timeout
+    }
+    else {
+        $httpResult = & (Join-Path $PSScriptRoot 'Invoke-BoundedHttp.ps1') `
+            -Uri $Uri -Method $Method -Headers $Headers -Body $Body -TimeoutMilliseconds $timeout
+    }
+    $null = Get-RemainingMilliseconds
+    return $httpResult
 }
 
 $result = $null
@@ -208,16 +225,15 @@ try {
         $ready = $false
         for ($attempt = 1; $attempt -le $ReadinessAttempts; $attempt++) {
             try {
-                $health = Invoke-WebRequest -Uri "$base/health/ready?x-ms-routing-name=self" -TimeoutSec (Get-HttpTimeoutSeconds 20) `
-                    -MaximumRedirection 0 -SkipHttpErrorCheck
-                $null = Get-RemainingMilliseconds
-                $info = Invoke-RestMethod -Uri "$base/api/info?x-ms-routing-name=self" `
-                    -TimeoutSec (Get-HttpTimeoutSeconds 20) -MaximumRedirection 0
-                $null = Get-RemainingMilliseconds
-                if ($health.StatusCode -eq 200 -and $info.slot -ieq 'production' -and $info.diagnostics.enabled -eq $true) {
-                    if ($info.mode.azureMonitor -ne $true) { throw 'Application Insights telemetry is not enabled on production.' }
-                    $ready = $true
-                    break
+                $health = Invoke-FeedbackHttp -Uri "$base/health/ready?x-ms-routing-name=self" -MaximumSeconds 20
+                $infoResponse = Invoke-FeedbackHttp -Uri "$base/api/info?x-ms-routing-name=self" -MaximumSeconds 20
+                if ($health.StatusCode -eq 200 -and $infoResponse.StatusCode -eq 200) {
+                    $info = $infoResponse.Body | ConvertFrom-Json
+                    if ($info.slot -ieq 'production' -and $info.diagnostics.enabled -eq $true) {
+                        if ($info.mode.azureMonitor -ne $true) { throw 'Application Insights telemetry is not enabled on production.' }
+                        $ready = $true
+                        break
+                    }
                 }
             }
             catch {
@@ -234,10 +250,8 @@ try {
             do { $parentId = [Convert]::ToHexString([Security.Cryptography.RandomNumberGenerator]::GetBytes(8)).ToLowerInvariant() }
             while ($parentId -eq '0000000000000000' -or -not $parentIds.Add($parentId))
             $headers = @{ traceparent = "00-$traceId-$parentId-01"; 'Cache-Control' = 'no-cache' }
-            $response = Invoke-WebRequest -Uri "$base/api/diagnostics/simulate?x-ms-routing-name=self" `
-                -Method Post -Headers $headers -Body '{"fault":"http500","delayMs":0}' `
-                -ContentType 'application/json' -TimeoutSec (Get-HttpTimeoutSeconds 30) -MaximumRedirection 0 -SkipHttpErrorCheck
-            $null = Get-RemainingMilliseconds
+            $response = Invoke-FeedbackHttp -Uri "$base/api/diagnostics/simulate?x-ms-routing-name=self" `
+                -Method POST -Headers $headers -Body '{"fault":"http500","delayMs":0}' -MaximumSeconds 30
             if ($response.StatusCode -ne 500) { throw "Controlled request $i returned HTTP $($response.StatusCode), not 500." }
         }
         Write-Host "Confirmed $FaultCount HTTP 500 responses; W3C trace ID: $traceId."
