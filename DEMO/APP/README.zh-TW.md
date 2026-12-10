@@ -99,12 +99,15 @@ Express，與選取的 Demo Persona 無關。在 `/Flags` 或 `/api/experiments/
 
 講師可用 `/orders/new?variant=A` 預覽 Classic、用 `?variant=B` 預覽 Express。預覽從填寫、
 審核到送出都不計入實驗 measurements，但送出表單**仍會建立真實的 Demo 訂單**，也會記錄一般
-訂單與流量 metrics。
+訂單與流量 metrics。切換 Persona、Start over，以及送出後訂單明細的結帳／Reorder 連結都會
+保留預覽；前往不含 `variant` 的結帳網址即可退出。實驗啟用時，Reorder 會將來源訂單數量帶入
+兩種結帳版本；單獨查看訂單明細不會計入實驗曝光。
 摘要僅存於**各應用程式執行個體的記憶體**，重啟即重設，不會跨執行個體或 slot 共用；若轉換
 被導向另一執行個體，可能無法歸因。`startedAtUtc` 是該執行個體首次看到此 run（包含開啟摘要）
 的時間。實驗 metrics 包含假名化的 `session_id`，會產生高基數
 telemetry；只適合課堂示範，不應當作正式身分或報表儲存。Slot 與 A/B 比較查詢見
-`observability\kql-queries.kql`。
+`observability\kql-queries.kql`。Canary 查詢依 `itemCount` 加權採樣要求；A/B 查詢只納入
+時間範圍內有曝光的工作階段，並歸屬至該期間首次曝光的部署版本。
 
 若要恢復僅由旗標控制，請停止應用程式、移除該 shell 的兩個環境變數，然後重新啟動：
 

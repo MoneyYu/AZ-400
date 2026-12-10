@@ -2,6 +2,7 @@
 @{
     ViewData["Title"] = "Review order";
     ViewData["PersonaReturnPath"] = "/orders/new";
+    ViewData["CheckoutPreviewVariant"] = Model.PreviewVariant;
     var form = Model.Form;
     var quote = Model.Quote;
     var pricing = quote.Pricing;
@@ -119,6 +120,6 @@ else if (Model.ExperimentRunId is { } runId)
     <p class="actions">
         <button class="btn btn--primary" type="submit" data-place>Place order</button>
         <button class="btn" type="button" data-history-back hidden>Back to edit</button>
-        <a class="btn btn--ghost" href="/orders/new">Start over</a>
+        <a class="btn btn--ghost" asp-controller="Orders" asp-action="New" asp-route-variant="@Model.PreviewVariant">Start over</a>
     </p>
 </form>

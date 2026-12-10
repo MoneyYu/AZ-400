@@ -43,6 +43,7 @@ public sealed class OrdersController(
         }
 
         var products = (await catalog.ListAsync(cancellationToken)).ToDictionary(item => item.Sku, StringComparer.OrdinalIgnoreCase);
+        ViewData["CheckoutPreviewVariant"] = CheckoutExperiment.PreviewVariant(HttpContext);
         return View(new OrderDetailsViewModel(order, attachment, products, placed && order.CreatedByThisApp));
     }
 
@@ -59,7 +60,10 @@ public sealed class OrdersController(
         {
             var latest = await orders.FindLatestForCustomerAsync(features.Persona.CustomerName, cancellationToken);
             form = OrderFormModel.ForCustomer(features.Persona, latest);
+        }
 
+        if (express || decision.Enabled || decision.PreviewVariant is not null)
+        {
             var source = OrderIds.IsValid(from) ? await orders.FindAsync(from!, cancellationToken) : null;
             if (source is not null)
             {
@@ -113,12 +117,6 @@ public sealed class OrdersController(
     public async Task<IActionResult> Place(OrderFormModel form, CancellationToken cancellationToken)
     {
         var decision = await experiment.DecideAsync(HttpContext, false, cancellationToken);
-        var bindingErrors = MergeBindingErrors(new Dictionary<string, string[]>());
-        if (bindingErrors.Count > 0)
-        {
-            return await FormViewAsync(form, decision, bindingErrors, null, cancellationToken, StatusCodes.Status400BadRequest);
-        }
-
         var request = form.ToRequest(dropRowsWithoutQuantity: decision.Express);
 
         var result = await orders.PlaceAsync(request, features.Persona.Id, cancellationToken);
@@ -130,7 +128,7 @@ public sealed class OrdersController(
         }
 
         experiment.Conversion(decision, result.Value.Total);
-        return RedirectToAction(nameof(Details), new { id = result.Value.Id, placed = true });
+        return RedirectToAction(nameof(Details), new { id = result.Value.Id, placed = true, variant = decision.PreviewVariant });
     }
 
     private async Task<IActionResult> FormViewAsync(

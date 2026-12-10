@@ -2,6 +2,7 @@
 @{
     ViewData["Title"] = Model.Express ? "Express checkout" : "New order";
     ViewData["PersonaReturnPath"] = "/orders/new";
+    ViewData["CheckoutPreviewVariant"] = Model.PreviewVariant;
 }
 
 @if (Model.PreviewVariant is { } preview)

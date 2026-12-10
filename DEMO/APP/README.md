@@ -104,13 +104,19 @@ impression is not attributed to the experiment.
 
 Use `/orders/new?variant=A` for a Classic trainer preview and `?variant=B` for Express. Preview
 traffic is excluded from experiment measurements, even through review and place, but submitting the
-form **does create a real demo order** and still emits the ordinary order/traffic metrics.
+form **does create a real demo order** and still emits the ordinary order/traffic metrics. Persona
+switching, Start over, and the checkout/reorder links on the resulting order details preserve the
+preview; navigating to checkout without `variant` exits it. During an active experiment, Reorder
+copies the source quantities into either checkout variant; viewing order details alone is not an
+experiment impression.
 The summary is in memory **per app instance**: it resets on restart and is not shared between
 instances or slots, so a conversion routed to a different instance may not be attributed.
 `startedAtUtc` is when that instance first observed the run, including through the summary page. The
 experiment metrics include a pseudonymous `session_id` and therefore create high-cardinality
 telemetry; use them for this classroom demonstration, not as a production identity or reporting
 store. See `observability\kql-queries.kql` for the slot and A/B comparisons.
+The canary query weights sampled requests by `itemCount`. The A/B query includes only sessions with
+an impression in its time window and attributes each to the build of its first in-window impression.
 
 To return to flag-only behavior, stop the app, remove the two environment variables from that shell,
 and restart:

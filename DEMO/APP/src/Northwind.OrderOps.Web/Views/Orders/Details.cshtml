@@ -1,10 +1,13 @@
 @model OrderDetailsViewModel
+@inject IOptionsMonitor<CheckoutExperimentOptions> ExperimentSettings
 @{
     var order = Model.Order;
     ViewData["Title"] = order.Id;
     var hasLineDiscount = order.LineItems.Any(line => line.DiscountPercent is > 0);
     var rate = order.TaxableAmount > 0 ? Math.Round(order.Tax / order.TaxableAmount * 100m, 2) : 0m;
     var express = await Features.IsEnabledAsync(FeatureNames.ExpressCheckoutUI);
+    var preview = ViewData["CheckoutPreviewVariant"] as string;
+    var showReorder = express || ExperimentSettings.CurrentValue.Enabled || preview is "A" or "B";
 }
 
 <nav class="breadcrumbs" aria-label="Breadcrumb"><a href="/orders">Orders</a><span aria-hidden="true">/</span><span class="mono">@order.Id</span></nav>
@@ -27,9 +30,9 @@
         <p class="lead">@order.CustomerName · @Display.Date(order.OrderDate) · <partial name="_StatusBadge" model="order.Status" /></p>
     </div>
     <p class="actions">
-        @if (express)
+        @if (showReorder)
         {
-            <a class="btn btn--accent" href="/orders/new?from=@Uri.EscapeDataString(order.Id)" data-reorder><svg class="icon" aria-hidden="true"><use href="#i-repeat" /></svg>Reorder</a>
+            <a class="btn btn--accent" asp-controller="Orders" asp-action="New" asp-route-from="@order.Id" asp-route-variant="@preview" data-reorder><svg class="icon" aria-hidden="true"><use href="#i-repeat" /></svg>Reorder</a>
         }
         <a class="btn" href="/orders">All orders</a>
     </p>

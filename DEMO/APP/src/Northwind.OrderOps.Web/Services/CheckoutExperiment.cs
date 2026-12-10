@@ -29,8 +29,8 @@ public sealed class CheckoutExperiment(
     public async Task<CheckoutDecision> DecideAsync(HttpContext context, bool useFeature, CancellationToken cancellationToken)
     {
         var settings = options.CurrentValue;
-        var preview = context.Request.Query["variant"].ToString().Trim().ToUpperInvariant();
-        if (preview is "A" or "B")
+        var preview = PreviewVariant(context);
+        if (preview is not null)
         {
             return new CheckoutDecision(preview == "B", settings.Enabled, settings.EffectiveRunId, null, preview);
         }
@@ -47,6 +47,12 @@ public sealed class CheckoutExperiment(
         var runId = settings.EffectiveRunId;
         var hash = SHA256.HashData(Encoding.UTF8.GetBytes($"{runId}:{session}"));
         return new CheckoutDecision((hash[0] & 1) != 0, true, runId, session, null);
+    }
+
+    internal static string? PreviewVariant(HttpContext context)
+    {
+        var preview = context.Request.Query["variant"].ToString().Trim().ToUpperInvariant();
+        return preview is "A" or "B" ? preview : null;
     }
 
     public void Impression(CheckoutDecision decision)

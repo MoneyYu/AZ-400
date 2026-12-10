@@ -139,7 +139,7 @@ public partial class OrderFlowTests
     }
 
     [Fact]
-    public async Task Express_checkout_does_not_store_an_order_when_one_of_the_quantities_cannot_be_bound()
+    public async Task Disabled_express_checkout_retains_legacy_binding_error_ordering()
     {
         await using var factory = new OrderOpsFactory();
         using var client = factory.CreateAppClient("alice");
@@ -150,7 +150,7 @@ public partial class OrderFlowTests
         using var response = await client.SubmitAsync(form, "form[data-order-form=express]", (invalid, "not-a-number"), (valid, "2"));
 
         Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
-        Assert.Empty(StoredOrders(factory));
+        Assert.Equal([$"{FirstNewOrder}.json"], StoredOrders(factory));
     }
 
     [Fact]

@@ -5,6 +5,8 @@
     var banner = Options.CurrentValue.SiteBanner;
     var diagnosticsOn = DiagnosticsMonitor.CurrentValue.IsEnabled;
     var title = ViewData["Title"] as string;
+    var preview = ViewData["CheckoutPreviewVariant"] as string;
+    var newOrderUrl = preview is "A" or "B" ? QueryHelpers.AddQueryString("/orders/new", "variant", preview) : "/orders/new";
 }
 @functions {
     private bool OnErrorPage => Context.Request.Path.StartsWithSegments("/error", StringComparison.OrdinalIgnoreCase);
@@ -28,6 +30,11 @@
                     query[pair.Key] = pair.Value.ToString();
                 }
             }
+        }
+
+        if (ViewData["CheckoutPreviewVariant"] is string preview && preview is "A" or "B")
+        {
+            query["variant"] = preview;
         }
 
         query["persona"] = personaId;
@@ -84,13 +91,13 @@
             <div class="header-actions">
                 @if (states.Express)
                 {
-                    <a class="btn btn--accent" href="/orders/new" data-express-pill title="ExpressCheckoutUI is on for @persona.DisplayName">
+                    <a class="btn btn--accent" href="@newOrderUrl" data-express-pill title="ExpressCheckoutUI is on for @persona.DisplayName">
                         <svg class="icon" aria-hidden="true"><use href="#i-bolt" /></svg>Express checkout
                     </a>
                 }
                 else
                 {
-                    <a class="btn btn--primary" href="/orders/new"><svg class="icon" aria-hidden="true"><use href="#i-plus" /></svg>New order</a>
+                    <a class="btn btn--primary" href="@newOrderUrl"><svg class="icon" aria-hidden="true"><use href="#i-plus" /></svg>New order</a>
                 }
             </div>
         </div>

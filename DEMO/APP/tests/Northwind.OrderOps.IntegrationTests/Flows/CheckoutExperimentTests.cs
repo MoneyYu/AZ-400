@@ -1,4 +1,6 @@
+using AngleSharp.Dom;
 using Microsoft.AspNetCore.DataProtection;
+using Microsoft.AspNetCore.WebUtilities;
 using Northwind.OrderOps.Web.Services;
 
 namespace Northwind.OrderOps.IntegrationTests.Flows;
@@ -40,6 +42,15 @@ public class CheckoutExperimentTests
 
     private static JsonElement Variant(JsonElement summary, string name) =>
         summary.GetProperty("variants").EnumerateArray().Single(item => item.GetProperty("variant").GetString() == name);
+
+    private static string PreviewLink(IParentNode page, string selector, string variant)
+    {
+        var href = page.Find(selector).GetAttribute("href")!;
+        var query = QueryHelpers.ParseQuery(new Uri(new Uri("http://localhost"), href).Query);
+        Assert.True(query.TryGetValue("variant", out var value), $"No preview variant in {href}.");
+        Assert.Equal(variant, value.ToString());
+        return href;
+    }
 
     [Fact]
     public async Task Disabled_experiment_preserves_persona_flags_and_has_no_experiment_traffic()
@@ -201,6 +212,85 @@ public class CheckoutExperimentTests
         Assert.Equal(HttpStatusCode.Redirect, placed.StatusCode);
     }
 
+    [Theory]
+    [InlineData(ClassicSession, "classic", true)]
+    [InlineData(ExpressSession, "express", false)]
+    public async Task Reorder_prefills_both_assigned_variants_without_exposing_the_details_page(
+        string session, string formKind, bool expressFlag)
+    {
+        await using var factory = Active(expressFlag ? new TestFlags(ExpressPercentage: 100) : new TestFlags(Express: false));
+        using var impressions = factory.Collect<long>("orderops.experiment.impressions");
+        using var conversions = factory.Collect<long>("orderops.experiment.conversions");
+        using var values = factory.Collect<double>("orderops.experiment.order.value");
+        using var durations = factory.Collect<double>("orderops.experiment.checkout.duration");
+        using var client = Session(factory, session);
+
+        var details = await client.PageAsync("/orders/ORD-NW-2026-0103");
+        var summaryBefore = await (await client.GetAsync("/api/experiments/summary")).JsonAsync();
+        Assert.All(summaryBefore.GetProperty("variants").EnumerateArray(), item =>
+            Assert.Equal(0, item.GetProperty("impressions").GetInt32()));
+        Assert.Empty(impressions.GetMeasurementSnapshot());
+        Assert.Empty(conversions.GetMeasurementSnapshot());
+        Assert.Empty(values.GetMeasurementSnapshot());
+        Assert.Empty(durations.GetMeasurementSnapshot());
+
+        var form = await client.PageAsync(details.Find("[data-reorder]").GetAttribute("href")!);
+        HttpResponseMessage placed;
+        if (formKind == "classic")
+        {
+            var fields = form.FormFields("form[data-order-form=classic]").ToDictionary(field => field.Key, field => field.Value);
+            Assert.Equal(("PMP-330", "1", "BRG-204", "20"),
+                (fields["Lines[0].Sku"], fields["Lines[0].Quantity"], fields["Lines[1].Sku"], fields["Lines[1].Quantity"]));
+            using var reviewed = await client.SubmitAsync(form, "form[data-order-form=classic]",
+                ClassicOrder.Where(field => !field.Name.StartsWith("Lines[", StringComparison.Ordinal)).ToArray());
+            Assert.Equal(HttpStatusCode.OK, reviewed.StatusCode);
+            placed = await client.SubmitAsync(await reviewed.HtmlAsync(), "form[data-order-form=review]");
+        }
+        else
+        {
+            Assert.Equal("1", form.Find("[data-grid-row][data-sku=PMP-330] [data-qty]").GetAttribute("value"));
+            Assert.Equal("20", form.Find("[data-grid-row][data-sku=BRG-204] [data-qty]").GetAttribute("value"));
+            placed = await client.SubmitAsync(form, "form[data-order-form=express]");
+        }
+
+        using (placed)
+        {
+            Assert.Equal(HttpStatusCode.Redirect, placed.StatusCode);
+            var order = await client.PageAsync(placed.Headers.Location!.OriginalString);
+            Assert.Contains("PMP-330", order.TextOf("[data-order-lines]"));
+            Assert.Contains("BRG-204", order.TextOf("[data-order-lines]"));
+        }
+
+        var summaryAfter = await (await client.GetAsync("/api/experiments/summary")).JsonAsync();
+        var variant = formKind == "classic" ? "Classic" : "Express";
+        Assert.Equal(1, Variant(summaryAfter, variant).GetProperty("impressions").GetInt32());
+        Assert.Equal(1, Variant(summaryAfter, variant).GetProperty("conversions").GetInt32());
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Disabled_checkout_retains_its_original_reorder_behavior(bool expressFlag)
+    {
+        await using var factory = new OrderOpsFactory(new FactoryOptions { Flags = new TestFlags(Express: expressFlag, ExpressPercentage: 100) });
+        using var client = factory.CreateAppClient("bob");
+
+        var details = await client.PageAsync("/orders/ORD-NW-2026-0103");
+        var form = await client.PageAsync("/orders/new?from=ORD-NW-2026-0103");
+
+        if (expressFlag)
+        {
+            Assert.Equal("/orders/new?from=ORD-NW-2026-0103", details.Find("[data-reorder]").GetAttribute("href"));
+            Assert.Equal("1", form.Find("[data-grid-row][data-sku=PMP-330] [data-qty]").GetAttribute("value"));
+        }
+        else
+        {
+            Assert.Null(details.QuerySelector("[data-reorder]"));
+            var fields = form.FormFields("form[data-order-form=classic]").ToDictionary(field => field.Key, field => field.Value);
+            Assert.Equal(string.Empty, fields["Lines[0].Sku"]);
+        }
+    }
+
     [Fact]
     public async Task Summary_and_measurements_count_each_session_once_with_value_and_duration()
     {
@@ -300,6 +390,32 @@ public class CheckoutExperimentTests
         Assert.Equal((1, 1, 1.0, 21.65m), (classic.GetProperty("impressions").GetInt32(), classic.GetProperty("conversions").GetInt32(), classic.GetProperty("conversionRate").GetDouble(), classic.GetProperty("totalOrderValue").GetDecimal()));
         Assert.Single(conversions.GetMeasurementSnapshot());
         Assert.Single(values.GetMeasurementSnapshot());
+    }
+
+    [Fact]
+    public async Task Concurrent_conversions_for_one_session_are_recorded_once()
+    {
+        await using var factory = Active();
+        using var impressions = factory.Collect<long>("orderops.experiment.impressions");
+        using var conversions = factory.Collect<long>("orderops.experiment.conversions");
+        using var values = factory.Collect<double>("orderops.experiment.order.value");
+        using var durations = factory.Collect<double>("orderops.experiment.checkout.duration");
+        var summary = factory.Service<CheckoutExperimentSummary>();
+        summary.Impression(RunId, ClassicSession, "Classic");
+
+        using var start = new Barrier(16);
+        await Task.WhenAll(Enumerable.Range(0, 16).Select(_ => Task.Factory.StartNew(() =>
+        {
+            Assert.True(start.SignalAndWait(TimeSpan.FromSeconds(10)));
+            summary.Conversion(RunId, ClassicSession, "Classic", 21.65m);
+        }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default)));
+
+        var variant = summary.Snapshot(true, RunId).Variants.Single(item => item.Variant == "Classic");
+        Assert.Equal((1, 1, 21.65m), (variant.Impressions, variant.Conversions, variant.TotalOrderValue));
+        Assert.Single(impressions.GetMeasurementSnapshot());
+        Assert.Single(conversions.GetMeasurementSnapshot());
+        Assert.Single(values.GetMeasurementSnapshot());
+        Assert.Single(durations.GetMeasurementSnapshot());
     }
 
     [Fact]
@@ -410,6 +526,100 @@ public class CheckoutExperimentTests
         Assert.Equal(1, Variant(summary, "Classic").GetProperty("impressions").GetInt32());
         Assert.Equal(0, Variant(summary, "Classic").GetProperty("conversions").GetInt32());
         Assert.Empty(conversions.GetMeasurementSnapshot());
+    }
+
+    [Theory]
+    [InlineData("a", "A", "classic", ClassicSession)]
+    [InlineData("b", "B", "express", ExpressSession)]
+    public async Task Preview_navigation_keeps_the_variant_and_does_not_change_experiment_measurements(
+        string requested, string variant, string formKind, string session)
+    {
+        await using var factory = Active(formKind == "classic" ? new TestFlags(ExpressPercentage: 100) : new TestFlags(Express: false));
+        using var impressions = factory.Collect<long>("orderops.experiment.impressions");
+        using var conversions = factory.Collect<long>("orderops.experiment.conversions");
+        using var values = factory.Collect<double>("orderops.experiment.order.value");
+        using var durations = factory.Collect<double>("orderops.experiment.checkout.duration");
+        using var client = Session(factory, session);
+
+        await client.PageAsync("/orders/new");
+        var before = (await (await client.GetAsync("/api/experiments/summary")).JsonAsync()).GetRawText();
+        Assert.Single(impressions.GetMeasurementSnapshot());
+
+        var form = await client.PageAsync("/orders/new?variant=" + requested);
+        form = await client.PageAsync(PreviewLink(form, "[data-persona-link=bob]", variant));
+        Assert.Equal("bob", form.Body!.GetAttribute("data-persona"));
+        var selector = $"form[data-order-form={formKind}]";
+        using var invalid = await client.SubmitAsync(form, selector);
+        Assert.Equal(HttpStatusCode.BadRequest, invalid.StatusCode);
+        form = await client.PageAsync(PreviewLink(await invalid.HtmlAsync(), "[data-persona-link=alice]", variant));
+        form = await client.PageAsync(PreviewLink(form, ".header-actions a", variant));
+
+        HttpResponseMessage placed;
+        if (formKind == "classic")
+        {
+            using var reviewed = await client.SubmitAsync(form, selector, ClassicOrder);
+            Assert.Equal(HttpStatusCode.OK, reviewed.StatusCode);
+            var review = await reviewed.HtmlAsync();
+            form = await client.PageAsync(PreviewLink(review, "[data-persona-link=bob]", variant));
+            using var reviewedAgain = await client.SubmitAsync(form, selector, ClassicOrder);
+            Assert.Equal(HttpStatusCode.OK, reviewedAgain.StatusCode);
+            review = await reviewedAgain.HtmlAsync();
+            form = await client.PageAsync(PreviewLink(review, "form[data-order-form=review] a.btn--ghost", variant));
+            using var finalReview = await client.SubmitAsync(form, selector, ClassicOrder);
+            Assert.Equal(HttpStatusCode.OK, finalReview.StatusCode);
+            placed = await client.SubmitAsync(await finalReview.HtmlAsync(), "form[data-order-form=review]");
+        }
+        else
+        {
+            var quantity = form.Find("[data-grid-row][data-sku=VLV-400] [data-qty]").GetAttribute("name")!;
+            placed = await client.SubmitAsync(form, selector, (quantity, "2"));
+        }
+
+        using (placed)
+        {
+            Assert.Equal(HttpStatusCode.Redirect, placed.StatusCode);
+            var details = await client.PageAsync(placed.Headers.Location!.OriginalString);
+            var next = await client.PageAsync(PreviewLink(details, ".header-actions a", variant));
+            Assert.NotNull(next.QuerySelector("[data-experiment-preview]"));
+            var reordered = await client.PageAsync(PreviewLink(details, "[data-reorder]", variant));
+            Assert.NotNull(reordered.QuerySelector("[data-experiment-preview]"));
+        }
+
+        var after = (await (await client.GetAsync("/api/experiments/summary")).JsonAsync()).GetRawText();
+        Assert.Equal(before, after);
+        Assert.Single(impressions.GetMeasurementSnapshot());
+        Assert.Empty(conversions.GetMeasurementSnapshot());
+        Assert.Empty(values.GetMeasurementSnapshot());
+        Assert.Empty(durations.GetMeasurementSnapshot());
+    }
+
+    [Fact]
+    public async Task Invalid_preview_variant_is_ignored_and_real_experiment_traffic_is_measured()
+    {
+        await using var factory = Active();
+        using var impressions = factory.Collect<long>("orderops.experiment.impressions");
+        using var conversions = factory.Collect<long>("orderops.experiment.conversions");
+        using var values = factory.Collect<double>("orderops.experiment.order.value");
+        using var durations = factory.Collect<double>("orderops.experiment.checkout.duration");
+        using var client = Session(factory, ClassicSession);
+
+        var form = await client.PageAsync("/orders/new?variant=invalid");
+        Assert.Null(form.QuerySelector("[data-experiment-preview]"));
+        Assert.DoesNotContain("variant=", form.Find("[data-persona-link=bob]").GetAttribute("href")!);
+        Assert.DoesNotContain("variant=", form.Find(".header-actions a").GetAttribute("href")!);
+        using var reviewed = await client.SubmitAsync(form, "form[data-order-form=classic]", ClassicOrder);
+        var review = await reviewed.HtmlAsync();
+        Assert.DoesNotContain("variant=", review.Find("form[data-order-form=review] a.btn--ghost").GetAttribute("href")!);
+        using var placed = await client.SubmitAsync(review, "form[data-order-form=review]");
+
+        Assert.Equal(HttpStatusCode.Redirect, placed.StatusCode);
+        var summary = await (await client.GetAsync("/api/experiments/summary")).JsonAsync();
+        Assert.Equal(1, Variant(summary, "Classic").GetProperty("impressions").GetInt32());
+        Assert.Equal(1, Variant(summary, "Classic").GetProperty("conversions").GetInt32());
+        Assert.Single(impressions.GetMeasurementSnapshot());
+        Assert.Single(conversions.GetMeasurementSnapshot());
+        Assert.Single(values.GetMeasurementSnapshot());
+        Assert.Single(durations.GetMeasurementSnapshot());
     }
 
     [Theory]
