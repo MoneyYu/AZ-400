@@ -70,6 +70,9 @@ Git push 與 pipeline 目前尚未實作；`-SkipGitPush` 和
 Windows MSI CLI 的包裝器會使用其內附的 Python 進入點，確保參數不變；其他
 `.cmd` shim 遇到 shell 特殊字元時會安全停止、不做字串插值。若需要這些字元，
 請使用 MSI CLI 或可執行檔進入點。
+包裝器只有在指定專案的查詢確認 PR ID 屬於該專案後，才允許
+`repos pr policy queue` 不帶 `--project`；不會重試 queue 操作，也不允許任意
+未指定專案的指令。
 
 若專案建立後中斷，請不加 `-CreateProject` 重跑。既有項目會依完全相符的
 seed 標籤確認後重用；若建立回應不明且查無項目，指令碼會停止而不盲目重送。

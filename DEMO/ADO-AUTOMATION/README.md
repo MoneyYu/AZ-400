@@ -80,6 +80,9 @@ scenario to avoid overwriting an earlier map. For the Windows MSI CLI, the
 wrapper uses its bundled Python entry point to preserve arguments. Other `.cmd`
 shims fail closed on shell metacharacters rather than interpolating them; use
 the MSI CLI or an executable entry point when such characters are needed.
+The wrapper permits `repos pr policy queue` without `--project` only after a
+project-targeted lookup confirms the PR ID belongs to the selected project. It
+does not retry the queue operation or permit arbitrary projectless commands.
 
 If provisioning is interrupted after project creation, rerun without
 `-CreateProject`. Existing exact seed tags are reconciled before reuse. An

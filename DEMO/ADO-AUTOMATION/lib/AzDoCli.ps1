@@ -61,9 +61,50 @@ function Invoke-AzDo {
         }
     }
     $isInvoke = $Arguments.Count -ge 2 -and $Arguments[0] -eq 'devops' -and $Arguments[1] -eq 'invoke'
+    $isPolicyQueue = $Arguments.Count -ge 4 -and $Arguments[0] -ceq 'repos' -and
+        $Arguments[1] -ceq 'pr' -and $Arguments[2] -ceq 'policy' -and $Arguments[3] -ceq 'queue'
+    if ($isPolicyQueue) {
+        if (-not $NoProject) { throw 'PR policy queue requires NoProject after explicit project verification.' }
+        $id = 0
+        $evaluationId = [guid]::Empty
+        if ($Arguments.Count -ne 8 -or $Arguments[4] -cne '--id' -or
+            -not [int]::TryParse($Arguments[5], [ref]$id) -or $id -le 0 -or
+            $Arguments[6] -cne '--evaluation-id' -or
+            -not [guid]::TryParse($Arguments[7], [ref]$evaluationId) -or $evaluationId -eq [guid]::Empty) {
+            throw 'Invalid PR policy queue arguments.'
+        }
+        if (-not $DryRun) {
+            # The queue command resolves a PR by ID and has no --project option.
+            [long]$skip = 0
+            $seenPages = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+            $verified = $false
+            do {
+                $read = @('repos','pr','list','--status','all','--top','100','--skip',"$skip",'--output','json')
+                $page = @(ConvertFrom-AzJson (Invoke-AzDo -Organization $Organization -Project $Project -Arguments $read))
+                if ($page.Count -gt 100) { throw 'Unexpected pull request page size.' }
+                if ($page.Count) {
+                    $pageKey = (@($page | ForEach-Object { [string]$_.pullRequestId }) -join ',')
+                    if (-not $seenPages.Add($pageKey)) { throw 'Repeated pull request page.' }
+                }
+                foreach ($pr in $page) {
+                    if ([int]$pr.pullRequestId -eq $id) {
+                        if ([string]$pr.repository.project.name -cne $Project) {
+                            throw 'The pull request does not match the explicitly targeted project.'
+                        }
+                        $verified = $true
+                        break
+                    }
+                }
+                if ($verified -or $page.Count -lt 100) { break }
+                $skip += 100
+            } while ($true)
+            if (-not $verified) { throw 'The pull request was not found in the explicitly targeted project.' }
+        }
+        $NoRetry = $true
+    }
     if ($NoProject) {
         $isProjectCommand = $Arguments.Count -ge 3 -and $Arguments[0] -eq 'devops' -and $Arguments[1] -eq 'project' -and $Arguments[2] -in @('list','create')
-        if (-not $isProjectCommand -and -not $isInvoke) { throw 'This command requires an explicit --project.' }
+        if (-not $isProjectCommand -and -not $isInvoke -and -not $isPolicyQueue) { throw 'This command requires an explicit --project.' }
         if ($isProjectCommand -and $Arguments[2] -eq 'create') {
             $names = @()
             for ($i = 3; $i -lt $Arguments.Count; $i++) {
