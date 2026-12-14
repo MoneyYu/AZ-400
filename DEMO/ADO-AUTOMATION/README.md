@@ -59,18 +59,20 @@ After confirming the intended organization and project, omit `-DryRun` and
 specify `-CreateProject` for a **new** Agile project. A rerun without
 `-CreateProject` is permitted automatically only for a project bearing the
 matching scenario/run marker; use `-AllowExistingProject` only when explicitly
-authorizing changes to another existing project. `Both` seeds both 300-item
-scenarios into the one named project; invoke the script separately for
-separate projects. The initializer validates the committed datasets rather than
-overwriting them.
+authorizing changes to another existing project. `Both` uses separate projects
+named `<Project>-OrderOps` and `<Project>-eShop`, so their Sprint 5 backlogs
+never mix. The initializer validates the committed datasets rather than
+overwriting them. `-CreateProject` applies to both projects; if the first
+succeeds and the second fails, inspect both before rerunning.
 
 The setup creates teams, areas, six 14-day iterations, team mappings, and shared
 queries. Sprint 5 starts on the provisioning day; active tasks receive eight
 hours of remaining work. Work items are created serially in parent-first waves
 (`-ThrottleLimit` is an upper bound, default 6). The output
 `work-item-map.json` identifies the organization, project, project ID, scenario,
-run ID, and seed-to-work-item IDs. For `Both`, `items` contains a map per
-scenario. Git push and pipelines are not implemented at this stage;
+run ID, and seed-to-work-item IDs. For `Both`, maps are written separately
+under `<OutputDir>\<Project>-OrderOps` and `<OutputDir>\<Project>-eShop`.
+Git push and pipelines are not implemented at this stage;
 `-SkipGitPush` and `-SkipPipelines` suppress their notices.
 Running `02-Seed-WorkItems.ps1` directly also writes a scenario map to its
 `-OutputDir`; use a different output directory for each project or standalone

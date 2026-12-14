@@ -53,14 +53,17 @@ pwsh -NoProfile -File .\DEMO\ADO-AUTOMATION\Initialize-Az400Demo.ps1 `
 確認組織及專案後，若要建立**新的** Agile 專案，移除 `-DryRun` 並加上
 `-CreateProject`。不加 `-CreateProject` 重跑時，只有帶有相符情境與 run
 標記的專案會自動獲准；只有明確授權變更其他既有專案時才使用
-`-AllowExistingProject`。`Both` 會將兩個情境各 300 筆資料寫入同一指定專案；
-若需分開專案，請分別執行。初始化只驗證已提交資料，不會覆寫資料集。
+`-AllowExistingProject`。`Both` 使用兩個獨立專案 `<Project>-OrderOps` 與
+`<Project>-eShop`，避免 Sprint 5 backlog 混在一起。初始化只驗證已提交資料，
+不會覆寫資料集。`-CreateProject` 會套用至兩個專案；若第一個成功而第二個
+失敗，重跑前請先檢查兩個專案。
 
 設定會建立團隊、區域、六個 14 天 Sprint、團隊對應與共用查詢。Sprint 5 從
 建置當天開始，進行中的 Task 會設定八小時剩餘工時。工作項目依父項優先順序
 序列建立（`-ThrottleLimit` 為上限，預設 6）。輸出 `work-item-map.json` 記錄
-組織、專案、專案 ID、情境、run ID 與種子工作項目 ID 對應；`Both` 的 `items`
-依情境分組。Git push 與 pipeline 目前尚未實作；`-SkipGitPush` 和
+組織、專案、專案 ID、情境、run ID 與種子工作項目 ID 對應；`Both` 會分別寫入
+`<OutputDir>\<Project>-OrderOps` 與 `<OutputDir>\<Project>-eShop`。
+Git push 與 pipeline 目前尚未實作；`-SkipGitPush` 和
 `-SkipPipelines` 可略過提示。
 直接執行 `02-Seed-WorkItems.ps1` 也會將單一情境的對應表寫入 `-OutputDir`；
 不同專案或單獨情境請使用不同輸出目錄，以免覆寫先前的對應表。
