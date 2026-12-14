@@ -1,0 +1,14 @@
+<Configuration>
+  <VGpu>Disable</VGpu>
+  <Networking>Default</Networking>
+  <MappedFolders>
+    <MappedFolder>
+      <HostFolder>{{HOST_FOLDER}}</HostFolder>
+      <SandboxFolder>C:\az400-agent</SandboxFolder>
+      <ReadOnly>true</ReadOnly>
+    </MappedFolder>
+  </MappedFolders>
+  <LogonCommand>
+    <Command>powershell.exe -ExecutionPolicy Bypass -File C:\az400-agent\Register-WindowsSandboxAgent.ps1</Command>
+  </LogonCommand>
+</Configuration>
