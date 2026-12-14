@@ -29,7 +29,8 @@ function Get-AzDoRestAuthHeader {
 }
 function Invoke-AzDoHttp {
     param([Parameter(Mandatory)][string]$Uri,[string]$Method='GET',[string]$ContentType='application/json',[Parameter(Mandatory)][string]$AuthHeader,[object]$Body,[switch]$NoRetry)
-    $payload=if($null-ne$Body){[Text.Encoding]::UTF8.GetBytes((ConvertTo-Json $Body -Depth 100 -Compress))}else{$null}
+    [byte[]]$payload = $null
+    if ($null -ne $Body) { $payload = [Text.Encoding]::UTF8.GetBytes((ConvertTo-Json -InputObject $Body -Depth 100 -Compress)) }
     for($attempt=1;$attempt-le $(if($NoRetry){1}else{3});$attempt++){
         try{
             $args=@{Uri=$Uri;Method=$Method;Headers=@{Authorization=$AuthHeader};ContentType=$ContentType}

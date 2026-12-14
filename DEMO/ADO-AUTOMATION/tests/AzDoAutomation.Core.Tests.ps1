@@ -89,6 +89,24 @@ Describe 'Azure DevOps CLI boundary' {
         }
     }
 
+    It 'passes JSON Patch arrays to Invoke-RestMethod as UTF-8 byte arrays' {
+        $script:capturedHttpBody = $null
+        Mock Invoke-RestMethod {
+            $script:capturedHttpBody = $Body
+            [pscustomobject]@{ ok=$true }
+        }
+        $patch = @(@{ op='add'; path='/fields/System.State'; value='Active' })
+        Invoke-AzDoHttp -Uri 'https://dev.azure.com/example/project/_apis/wit/workitems/1' `
+            -Method PATCH -ContentType 'application/json-patch+json' -AuthHeader 'Basic test' `
+            -Body $patch -NoRetry | Out-Null
+
+        Assert-MockCalled Invoke-RestMethod -Times 1 -Exactly
+        $script:capturedHttpBody -is [byte[]] | Should Be $true
+        $json = [Text.Encoding]::UTF8.GetString($script:capturedHttpBody)
+        $json.StartsWith('[') | Should Be $true
+        $json.Contains('/fields/System.State') | Should Be $true
+    }
+
     It 'uses direct REST for work-item URLs methods content types and auth' {
         Mock Invoke-AzDoHttp { [pscustomobject]@{ ok=$true } }
         Invoke-AzDoRest -Organization 'https://dev.azure.com/example' -Project P -ProjectId project-id `
@@ -165,6 +183,7 @@ Describe 'Azure DevOps CLI boundary' {
             $script:AzDoRestAuthHeader = $null
         }
     }
+
 }
 
 Describe 'Seed helpers and target safety' {
