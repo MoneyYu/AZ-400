@@ -1,6 +1,7 @@
 FROM ubuntu:24.04
 
 ARG DEBIAN_FRONTEND=noninteractive
+ARG PIP_INDEX_URL=""
 ENV AZURE_EXTENSION_DIR=/opt/az-extensions
 
 RUN apt-get update \

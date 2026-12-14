@@ -13,6 +13,7 @@ param(
     [string]$AgentName = "az400-$($Carrier.ToLowerInvariant())-$(hostname)",
     [string]$PatEnvVar = 'AZP_TOKEN',
     [string]$ImageName = 'az400-selfhosted-agent:latest',
+    [string]$PipIndexUrl,
     [switch]$SkipBuild,
     [switch]$MountDockerSocket,
     [string]$ResourceGroup,
@@ -116,10 +117,13 @@ $commands = [Collections.Generic.List[string]]::new()
 
 switch ($Carrier) {
     'WSLC' {
+        $buildArgs = @('build', '-t', $ImageName, '-f', $dockerfile)
+        if (-not [string]::IsNullOrWhiteSpace($PipIndexUrl)) {
+            $buildArgs += @('--build-arg', "PIP_INDEX_URL=$PipIndexUrl")
+        }
+        $buildArgs += $agentDir
         if (-not $SkipBuild) {
-            [void]$commands.Add((Format-Command $wslc @(
-                'build', '-t', $ImageName, '-f', $dockerfile, $agentDir
-            )))
+            [void]$commands.Add((Format-Command $wslc $buildArgs))
         }
         [void]$commands.Add((Format-Command $wslc @(
             'run', '-d', '--rm', '--name', $AgentName,
@@ -139,7 +143,7 @@ switch ($Carrier) {
         }
 
         if (-not $SkipBuild) {
-            & $wslc build -t $ImageName -f $dockerfile $agentDir
+            & $wslc @buildArgs
             if ($LASTEXITCODE -ne 0) {
                 throw "WSLC image build failed with exit code $LASTEXITCODE."
             }
@@ -173,10 +177,13 @@ switch ($Carrier) {
     }
 
     'Docker' {
+        $buildArgs = @('build', '-t', $ImageName, '-f', $dockerfile)
+        if (-not [string]::IsNullOrWhiteSpace($PipIndexUrl)) {
+            $buildArgs += @('--build-arg', "PIP_INDEX_URL=$PipIndexUrl")
+        }
+        $buildArgs += $agentDir
         if (-not $SkipBuild) {
-            [void]$commands.Add((Format-Command 'docker' @(
-                'build', '-t', $ImageName, '-f', $dockerfile, $agentDir
-            )))
+            [void]$commands.Add((Format-Command 'docker' $buildArgs))
         }
         $runPlan = @(
             'run', '-d', '--rm', '--name', $AgentName,
@@ -193,7 +200,7 @@ switch ($Carrier) {
         }
         $docker = (Get-Command docker -ErrorAction Stop).Source
         if (-not $SkipBuild) {
-            & $docker build -t $ImageName -f $dockerfile $agentDir
+            & $docker @buildArgs
             if ($LASTEXITCODE -ne 0) {
                 throw "Docker image build failed with exit code $LASTEXITCODE."
             }
