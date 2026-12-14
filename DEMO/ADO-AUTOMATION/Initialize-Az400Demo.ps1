@@ -10,6 +10,8 @@ param(
     [switch]$DryRun,
     [switch]$SkipGitPush,
     [switch]$SkipPipelines,
+    [ValidateNotNullOrEmpty()][string]$AgentPoolName = 'AZ400-SelfHosted-Sandbox',
+    [guid]$ProductionApproverId = [guid]::Empty,
     [string]$OutputDir = (Join-Path $env:TEMP 'az400-ado-output')
 )
 $ErrorActionPreference = 'Stop'
@@ -36,6 +38,7 @@ foreach ($scenarioName in $selected) {
     }
     if (-not $DryRun) { $seedArgs.ProjectId = $setup.id; $seedArgs.RunId = $setup.runId }
     $result = & (Join-Path $PSScriptRoot '02-Seed-WorkItems.ps1') @seedArgs
+    $map = $null
     if (-not $DryRun) {
         $map = [pscustomobject]@{
             organization=$Organization; project=$targetProject; projectId=$setup.id; scenario=$scenarioName
@@ -47,6 +50,16 @@ foreach ($scenarioName in $selected) {
     } else {
         Write-Host "Plan: save work-item-map.json under $targetOutput (no files written in dry-run)."
     }
+    $delivery = @{ Organization=$Organization; Project=$targetProject; Scenario=$scenarioName
+        AgentPoolName=$AgentPoolName; OutputDir=$targetOutput; DryRun=$DryRun }
+    $repo = & (Join-Path $PSScriptRoot '03-Setup-ReposAndPRs.ps1') @delivery -WorkItemMap $map -SkipGitPush:$SkipGitPush
+    if ($SkipGitPush) {
+        if ($repo) { Write-Host "Local classroom export: $($repo.exportPath)" }
+        Write-Host "Skipping pipelines and delivery verification for $targetProject (no Git push)."
+        continue
+    }
+    if (-not $SkipPipelines) {
+        & (Join-Path $PSScriptRoot '04-Setup-PipelinesAndEnvs.ps1') @delivery -WorkItemMap $map -ProductionApproverId $ProductionApproverId
+    } else { Write-Host "Skipping pipeline, environment, feed, policy, and live PR setup for $targetProject." }
+    & (Join-Path $PSScriptRoot '05-Verify-AzDoDemo.ps1') @delivery
 }
-if (-not $SkipGitPush) { Write-Host 'Git push provisioning is not implemented at this stage.' }
-if (-not $SkipPipelines) { Write-Host 'Pipeline provisioning is not implemented at this stage.' }

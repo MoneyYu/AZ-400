@@ -1,97 +1,136 @@
-# Deterministic demo datasets
+# Azure DevOps classroom automation
 
 [繁體中文](README.zh-TW.md)
 
-The PowerShell 7 generator creates fictional local fixtures without network or
-cloud operations. Run it from the source repository root:
+This PowerShell 7 toolkit creates the Boards, Repos, pipeline, environment, feed,
+and self-hosted-agent resources used by the AZ-400 classroom demo. All commands
+must name the intended `-Organization` and `-Project`.
 
-```powershell
-pwsh -NoProfile -File .\DEMO\ADO-AUTOMATION\00-Generate-DemoDatasets.ps1
-pwsh -NoProfile -File .\DEMO\ADO-AUTOMATION\00-Generate-DemoDatasets.ps1 -ValidateOnly
-pwsh -NoProfile -Command "Invoke-Pester -Script .\DEMO\ADO-AUTOMATION\tests\DatasetGenerator.Tests.ps1 -PassThru"
-```
+## Prerequisites
 
-`-Scenario` selects `NorthwindOrderOps`, `ContosoEShop`, or `Both` (the
-default). `-Seed` defaults to `4002026`; the same scenario and seed produce
-identical bytes whether generated separately or together. As with seeded
-`System.Random`, distinct signed seeds such as `1` and `-1` can share a
-sequence. Generation overwrites the selected scenario's files. `-ValidateOnly`
-reads the selected files without writing and fails on invalid counts, links, or
-monetary totals. Each order's `lineItems` must be a nonempty JSON array.
-Required amounts must be non-null JSON numbers exactly
-representable by `.NET decimal`; optional line discounts may be null. Integer
-fields must be JSON integer literals in the applicable 32-bit range.
-`storyPoints` may be null for non-story items. For Northwind it also checks
-the referenced invoice and catalog image assets.
+- PowerShell 7
+- Azure CLI with the `azure-devops` extension
+- `git`
+- Azure DevOps permissions for the explicitly selected project
 
-| Output | Count |
-| --- | ---: |
-| `DEMO\APP\sample-data\seed-catalog.json` | 120 parts |
-| `DEMO\APP\sample-data\seed-orders.json` | 240 orders |
-| `DEMO\ADO-AUTOMATION\data\ado-backlog-northwind.json` | 300 work items |
-| `DEMO\ESHOP\sample-data\catalog.json` | 120 products |
-| `DEMO\ESHOP\sample-data\orders.json` | 250 orders |
-| `DEMO\ESHOP\sample-data\reviews.json` | 300 reviews |
-| `DEMO\ADO-AUTOMATION\data\ado-backlog-eshop.json` | 300 work items |
+The scripts do not accept a PAT argument or persist one. If
+`AZURE_DEVOPS_EXT_PAT` is already set, repository fetch/push passes it only
+through the process environment using
+`git --config-env=http.extraheader=AZ400_GIT_AUTH_HEADER`. Otherwise Git may use
+an existing credential helper; an Entra bearer token is attempted only when
+`az account get-access-token` succeeds. `az devops login` is not treated as
+Entra authentication.
 
-The Northwind canonical snapshots in `data\canonical-northwind-*.json` are
-the unmodified original 12 catalog rows and 15 orders; the generator uses them
-as prefixes, preserving persona customers and invoice links. New Northwind
-fixture orders use `ORD-NW-SEED-0001` through `ORD-NW-SEED-0225`, a namespace
-the app's year/sequence order generator does not issue. Each backlog contains
-5 Epics, 15 Features, 60 core Stories, 160 core Tasks, 45 Bugs, and 15
-cross-cutting Stories or Tasks. The eShop placeholder image is supplied by the
-future web application, not this dataset task.
+## Preview before writing
 
-## Project and Boards classroom setup
-
-The PowerShell 7 scripts require Azure CLI, the Azure DevOps extension, an
-authenticated account, and permission to create or modify the explicitly
-selected project. They never accept or save a PAT. Preview without any Azure
-CLI calls or output files:
+Run from the repository root:
 
 ```powershell
 pwsh -NoProfile -File .\DEMO\ADO-AUTOMATION\Initialize-Az400Demo.ps1 `
-  -Organization https://dev.azure.com/example -Project EXAMPLE -Scenario Both -DryRun
+  -Organization https://dev.azure.com/example `
+  -Project EXAMPLE `
+  -Scenario Both `
+  -DryRun
 ```
 
-After confirming the intended organization and project, omit `-DryRun` and
-specify `-CreateProject` for a **new** Agile project. A rerun without
-`-CreateProject` is permitted automatically only for a project bearing the
-matching scenario/run marker; use `-AllowExistingProject` only when explicitly
-authorizing changes to another existing project. `Both` uses separate projects
-named `<Project>-OrderOps` and `<Project>-eShop`, so their Sprint 5 backlogs
-never mix. The initializer validates the committed datasets rather than
-overwriting them. `-CreateProject` applies to both projects; if the first
-succeeds and the second fails, inspect both before rerunning.
+Dry-run performs no Azure CLI process call and writes no output directory.
+`-Scenario Both` uses separate projects named `<Project>-OrderOps` and
+`<Project>-eShop`.
 
-The setup creates teams, areas, six 14-day iterations, team mappings, and shared
-queries. Sprint 5 starts on the provisioning day; active tasks receive eight
-hours of remaining work. Work items are created serially in parent-first waves
-(`-ThrottleLimit` is an upper bound, default 6). The output
-`work-item-map.json` identifies the organization, project, project ID, scenario,
-run ID, and seed-to-work-item IDs. For `Both`, maps are written separately
-under `<OutputDir>\<Project>-OrderOps` and `<OutputDir>\<Project>-eShop`.
-Git push and pipelines are not implemented at this stage;
-`-SkipGitPush` and `-SkipPipelines` suppress their notices.
-Running `02-Seed-WorkItems.ps1` directly also writes a scenario map to its
-`-OutputDir`; use a different output directory for each project or standalone
-scenario to avoid overwriting an earlier map. For the Windows MSI CLI, the
-wrapper uses its bundled Python entry point to preserve arguments. Other `.cmd`
-shims fail closed on shell metacharacters rather than interpolating them; use
-the MSI CLI or an executable entry point when such characters are needed.
-The wrapper permits `repos pr policy queue` without `--project` only after a
-project-targeted lookup confirms the PR ID belongs to the selected project. It
-does not retry the queue operation or permit arbitrary projectless commands.
+## Provision
 
-If provisioning is interrupted after project creation, rerun without
-`-CreateProject`. Existing exact seed tags are reconciled before reuse. An
-ambiguous create response with no matching item stops rather than blindly
-reposting; check the project and rerun after it is visible. Never delete or
-repurpose a project merely to repeat the demo.
-
-Run offline automation tests with:
+Confirm the empty target first, then create the managed Agile project:
 
 ```powershell
-pwsh -NoProfile -Command "Invoke-Pester -Script .\DEMO\ADO-AUTOMATION\tests\AzDoAutomation.Core.Tests.ps1 -PassThru"
+pwsh -NoProfile -File .\DEMO\ADO-AUTOMATION\Initialize-Az400Demo.ps1 `
+  -Organization https://dev.azure.com/<org> `
+  -Project AZ400-eShop `
+  -Scenario ContosoEShop `
+  -CreateProject `
+  -AgentPoolName AZ400-SelfHosted-Sandbox
 ```
+
+The initializer:
+
+1. validates the committed 300-item scenario dataset;
+2. creates or reconciles teams, areas, six sprints, and shared queries;
+3. hydrates existing work items in 200-ID batches, then creates each dependency
+   wave in parallel: Epics, Features, Stories, Tasks/Bugs;
+4. exports the classroom source, creates five historical PRs, and completes them
+   before any blocking `main` policy is enabled;
+5. provisions the org-level self-hosted pool, this project's queue, pipelines,
+   environments, checks, policies, feed, and two live PRs; and
+6. runs the read-only verification report.
+
+Use an isolated name for concurrent E2E runs:
+
+```powershell
+-AgentPoolName AZ400-E2E-20261214-Pool
+```
+
+When overridden, repository setup rewrites the exported
+`default: AZ400-SelfHosted-Sandbox` parameter in every pipeline YAML. The
+organization pool is created with `autoProvision: false`; only the selected
+project queue is authorized.
+
+The five historical PRs are completed before policy setup. The green classroom
+feature becomes active PR #1; the draft vulnerable-dependency branch becomes
+PR #2, whose Scan 07 evaluation is explicitly queued.
+
+Commit mention linking is an Azure Repos default-on repository setting. The
+automation relies on that supported default rather than invoking an
+undocumented `repositorySettings` REST location.
+
+## Verify
+
+```powershell
+pwsh -NoProfile -File .\DEMO\ADO-AUTOMATION\05-Verify-AzDoDemo.ps1 `
+  -Organization https://dev.azure.com/<org> `
+  -Project AZ400-eShop `
+  -Scenario ContosoEShop `
+  -AgentPoolName AZ400-SelfHosted-Sandbox
+```
+
+Verification is read-only. It reports counts, PR states, policies, feeds,
+pipelines, queue authorization, and online agent capabilities. It fails if the
+`production` Branch Control Task Check does not allow exactly
+`refs/heads/main`, or if its solo-trainer Approval no longer allows the
+requester to approve.
+
+## Reset
+
+Preview always happens before any write:
+
+```powershell
+pwsh -NoProfile -File .\DEMO\ADO-AUTOMATION\Reset-Az400Demo.ps1 `
+  -Organization https://dev.azure.com/<org> `
+  -Project AZ400-eShop `
+  -Scenario ContosoEShop `
+  -CleanWorkItems `
+  -WhatIf
+
+pwsh -NoProfile -File .\DEMO\ADO-AUTOMATION\Reset-Az400Demo.ps1 `
+  -Organization https://dev.azure.com/<org> `
+  -Project AZ400-eShop `
+  -Scenario ContosoEShop `
+  -DeleteProject `
+  -WhatIf
+```
+
+`-DeleteProject` is guarded by the project description marker
+`[AZ400-DEMO-MANAGED]`. `-AllowExistingProject` never bypasses that marker for
+deletion. Without `-WhatIf`, `SupportsShouldProcess` still honors `-Confirm`.
+
+## Datasets and tests
+
+```powershell
+pwsh -NoProfile -File .\DEMO\ADO-AUTOMATION\00-Generate-DemoDatasets.ps1 -ValidateOnly
+pwsh -NoProfile -Command "Invoke-Pester -Script .\DEMO\ADO-AUTOMATION\tests\DatasetGenerator.Tests.ps1 -PassThru"
+pwsh -NoProfile -Command "Invoke-Pester -Script .\DEMO\ADO-AUTOMATION\tests\AzDoAutomation.Core.Tests.ps1 -PassThru"
+pwsh -NoProfile -Command "Invoke-Pester -Script .\DEMO\ADO-AUTOMATION\tests\AzDoAutomation.Delivery.Tests.ps1 -PassThru"
+```
+
+The datasets are deterministic and fictional. Each backlog has 300 items. The
+Northwind fixtures preserve the original 12 catalog rows and 15 orders while
+generating 120 SKUs and 240 orders; the eShop fixtures contain 120 products,
+250 orders, 300 reviews, and 300 backlog items.
