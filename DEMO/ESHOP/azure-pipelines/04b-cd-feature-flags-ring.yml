@@ -1,0 +1,145 @@
+# Scalar keys are shared by slots. A new snapshot is published before any change.
+# Only the selected app/slot is restarted; restart other consumers deliberately if needed.
+trigger: none
+pr: none
+
+parameters:
+  - name: azureServiceConnection
+    type: string
+    default: <azure-service-connection>
+  - name: appConfigurationStore
+    type: string
+    default: <app-configuration-store>
+  - name: resourceGroup
+    type: string
+    default: <resource-group>
+  - name: webAppName
+    type: string
+    default: <webapp-name>
+  - name: slot
+    type: string
+    default: staging
+    values:
+      - production
+      - staging
+      - canary
+  - name: action
+    type: string
+    default: snapshot
+    values:
+      - snapshot
+      - toggle-banner
+      - promote-ring
+      - dark-launch
+      - restore
+  - name: targetState
+    type: string
+    default: enabled
+    values:
+      - enabled
+      - disabled
+  - name: ring
+    type: string
+    default: Beta
+    values:
+      - Beta
+      - All
+      - 'Off'
+  - name: snapshotRunId
+    type: number
+    default: 0
+  - name: agentPool
+    type: string
+    default: AZ400-SelfHosted-Sandbox
+
+pool:
+  ${{ if eq(parameters.agentPool, 'Hosted') }}:
+    vmImage: ubuntu-latest
+  ${{ else }}:
+    name: ${{ parameters.agentPool }}
+    demands:
+      - Agent.OS -equals Linux
+
+stages:
+  - stage: FeatureFlags
+    displayName: Snapshot, change, or restore eShop flags
+    jobs:
+      - job: ManageFlags
+        steps:
+          - checkout: self
+          - ${{ if ne(parameters.action, 'restore') }}:
+              - task: AzureCLI@2
+                displayName: Capture the current flag snapshot
+                env:
+                  STORE_NAME: ${{ parameters.appConfigurationStore }}
+                  SNAPSHOT_PATH: $(Build.ArtifactStagingDirectory)/feature-flags/flags.json
+                  RESOURCE_GROUP: ${{ parameters.resourceGroup }}
+                  WEB_APP_NAME: ${{ parameters.webAppName }}
+                  SLOT: ${{ parameters.slot }}
+                inputs:
+                  azureSubscription: ${{ parameters.azureServiceConnection }}
+                  scriptType: pscore
+                  scriptLocation: inlineScript
+                  inlineScript: |
+                    $ErrorActionPreference = 'Stop'
+                    ./scripts/Manage-DemoFeatureFlags.ps1 -Action snapshot -StoreName $env:STORE_NAME `
+                      -SnapshotPath $env:SNAPSHOT_PATH -ResourceGroup $env:RESOURCE_GROUP `
+                      -AppName $env:WEB_APP_NAME -Slot $env:SLOT
+              - task: PublishPipelineArtifact@1
+                displayName: Publish recovery snapshot before changes
+                inputs:
+                  targetPath: $(Build.ArtifactStagingDirectory)/feature-flags/flags.json
+                  artifact: feature-flags
+              - ${{ if ne(parameters.action, 'snapshot') }}:
+                  - task: AzureCLI@2
+                    displayName: Change flags and refresh the selected slot
+                    env:
+                      STORE_NAME: ${{ parameters.appConfigurationStore }}
+                      SNAPSHOT_PATH: $(Build.ArtifactStagingDirectory)/feature-flags/flags.json
+                      RESOURCE_GROUP: ${{ parameters.resourceGroup }}
+                      WEB_APP_NAME: ${{ parameters.webAppName }}
+                      SLOT: ${{ parameters.slot }}
+                      ACTION: ${{ parameters.action }}
+                      TARGET_STATE: ${{ parameters.targetState }}
+                      RING: ${{ parameters.ring }}
+                    inputs:
+                      azureSubscription: ${{ parameters.azureServiceConnection }}
+                      scriptType: pscore
+                      scriptLocation: inlineScript
+                      inlineScript: |
+                        $ErrorActionPreference = 'Stop'
+                        ./scripts/Manage-DemoFeatureFlags.ps1 -Action $env:ACTION -StoreName $env:STORE_NAME `
+                          -SnapshotPath $env:SNAPSHOT_PATH -ResourceGroup $env:RESOURCE_GROUP `
+                          -AppName $env:WEB_APP_NAME -Slot $env:SLOT -TargetState $env:TARGET_STATE -Ring $env:RING
+          - ${{ if eq(parameters.action, 'restore') }}:
+              - ${{ if eq(parameters.snapshotRunId, 0) }}:
+                  - pwsh: throw 'Select the prior snapshot run ID before restoring.'
+                    displayName: Require a prior snapshot run
+              - ${{ if ne(parameters.snapshotRunId, 0) }}:
+                  - task: DownloadPipelineArtifact@2
+                    displayName: Download a previous recovery snapshot
+                    inputs:
+                      buildType: specific
+                      project: $(System.TeamProject)
+                      definition: $(System.DefinitionId)
+                      buildVersionToDownload: specific
+                      pipelineId: ${{ parameters.snapshotRunId }}
+                      artifactName: feature-flags
+                      targetPath: $(Build.ArtifactStagingDirectory)/feature-flags
+              - task: AzureCLI@2
+                displayName: Restore snapshot and refresh the selected slot
+                env:
+                  STORE_NAME: ${{ parameters.appConfigurationStore }}
+                  SNAPSHOT_PATH: $(Build.ArtifactStagingDirectory)/feature-flags/flags.json
+                  RESOURCE_GROUP: ${{ parameters.resourceGroup }}
+                  WEB_APP_NAME: ${{ parameters.webAppName }}
+                  SLOT: ${{ parameters.slot }}
+                inputs:
+                  azureSubscription: ${{ parameters.azureServiceConnection }}
+                  scriptType: pscore
+                  scriptLocation: inlineScript
+                  inlineScript: |
+                    $ErrorActionPreference = 'Stop'
+                    ./scripts/Manage-DemoFeatureFlags.ps1 -Action restore -StoreName $env:STORE_NAME `
+                      -SnapshotPath $env:SNAPSHOT_PATH -ResourceGroup $env:RESOURCE_GROUP `
+                      -AppName $env:WEB_APP_NAME -Slot $env:SLOT

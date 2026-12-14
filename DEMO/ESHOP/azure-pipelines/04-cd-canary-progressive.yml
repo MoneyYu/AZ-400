@@ -1,0 +1,213 @@
+# M04: deploy the selected CI ZIP to canary, then route 10% and 50% on the production hostname.
+# Configure canary-rollback without approval checks so failed routing can be cleared immediately.
+trigger: none
+pr: none
+
+parameters:
+  - name: azureServiceConnection
+    type: string
+    default: <azure-service-connection>
+  - name: resourceGroup
+    type: string
+    default: <resource-group>
+  - name: webAppName
+    type: string
+    default: <webapp-name>
+  - name: productionBaseUrl
+    type: string
+    default: <https://app.azurewebsites.net>
+  - name: expectedBaselineSha
+    type: string
+    default: <baseline-sha>
+  - name: expectedBaselineVersion
+    type: string
+    default: <baseline-version>
+  - name: expectedCandidateSha
+    type: string
+    default: <candidate-sha>
+  - name: action
+    type: string
+    default: route
+    values:
+      - route
+      - rollback
+  - name: agentPool
+    type: string
+    default: AZ400-SelfHosted-Sandbox
+
+resources:
+  pipelines:
+    - pipeline: ciBuild
+      source: 01-ci-build-test
+      trigger: none
+
+pool:
+  ${{ if eq(parameters.agentPool, 'Hosted') }}:
+    vmImage: ubuntu-latest
+  ${{ else }}:
+    name: ${{ parameters.agentPool }}
+    demands:
+      - Agent.OS -equals Linux
+
+stages:
+  - stage: DeployCanary
+    displayName: Deploy selected CI ZIP
+    condition: eq('${{ parameters.action }}', 'route')
+    jobs:
+      - deployment: DeployCanary
+        displayName: Deploy canary slot
+        environment: canary
+        strategy:
+          runOnce:
+            deploy:
+              steps:
+                - checkout: self
+                - download: none
+                - template: templates/clean-ci-artifact.yml
+                - download: ciBuild
+                  artifact: drop
+                - template: templates/verify-ci-artifact.yml
+                - task: AzureCLI@2
+                  displayName: Verify production baseline before canary deployment
+                  env:
+                    RESOURCE_GROUP: ${{ parameters.resourceGroup }}
+                    WEB_APP_NAME: ${{ parameters.webAppName }}
+                    PRODUCTION_BASE_URL: ${{ parameters.productionBaseUrl }}
+                    BASELINE_SHA: ${{ parameters.expectedBaselineSha }}
+                    BASELINE_VERSION: ${{ parameters.expectedBaselineVersion }}
+                    CANDIDATE_SHA: ${{ parameters.expectedCandidateSha }}
+                    CI_SOURCE_SHA: $(resources.pipeline.ciBuild.sourceCommit)
+                  inputs:
+                    azureSubscription: ${{ parameters.azureServiceConnection }}
+                    scriptType: pscore
+                    scriptLocation: inlineScript
+                    inlineScript: |
+                      $ErrorActionPreference = 'Stop'
+                      foreach ($sha in @($env:BASELINE_SHA, $env:CANDIDATE_SHA, $env:CI_SOURCE_SHA)) {
+                        if ($sha -notmatch '^[0-9a-fA-F]{40}$') { throw 'Set full baseline and candidate SHAs.' }
+                      }
+                      if ($env:BASELINE_SHA -ieq $env:CANDIDATE_SHA -or $env:CANDIDATE_SHA -ine $env:CI_SOURCE_SHA) {
+                        throw 'Candidate must differ from baseline and match the selected CI run.'
+                      }
+                      ./scripts/Assert-DemoProductionBaseline.ps1 -ResourceGroup $env:RESOURCE_GROUP -AppName $env:WEB_APP_NAME `
+                        -BaseUrl $env:PRODUCTION_BASE_URL -ExpectedSha $env:BASELINE_SHA -ExpectedVersion $env:BASELINE_VERSION | Out-Null
+                - template: templates/deploy-webapp-slot.yml
+                  parameters:
+                    azureServiceConnection: ${{ parameters.azureServiceConnection }}
+                    resourceGroup: ${{ parameters.resourceGroup }}
+                    webAppName: ${{ parameters.webAppName }}
+                    slotName: canary
+                    packagePath: $(CiPackage)
+                    expectedVersion: $(CiVersion)
+                    expectedSha: $(resources.pipeline.ciBuild.sourceCommit)
+                    strictIdentity: true
+
+  - stage: Canary10
+    displayName: Route 10 percent
+    dependsOn: DeployCanary
+    condition: and(succeeded(), eq('${{ parameters.action }}', 'route'))
+    jobs:
+      - deployment: Canary10
+        displayName: 10 percent canary
+        environment: canary
+        strategy:
+          runOnce:
+            deploy:
+              steps:
+                - checkout: self
+                - download: none
+                - template: templates/clean-ci-artifact.yml
+                - download: ciBuild
+                  artifact: drop
+                - template: templates/verify-ci-artifact.yml
+                - template: templates/canary-route.yml
+                  parameters:
+                    azureServiceConnection: ${{ parameters.azureServiceConnection }}
+                    resourceGroup: ${{ parameters.resourceGroup }}
+                    webAppName: ${{ parameters.webAppName }}
+                    productionBaseUrl: ${{ parameters.productionBaseUrl }}
+                    baselineSha: ${{ parameters.expectedBaselineSha }}
+                    baselineVersion: ${{ parameters.expectedBaselineVersion }}
+                    candidateSha: ${{ parameters.expectedCandidateSha }}
+                    candidateVersion: $(CiVersion)
+                    percentage: 10
+
+  - stage: Canary50
+    displayName: Route 50 percent
+    dependsOn: Canary10
+    condition: and(succeeded(), eq('${{ parameters.action }}', 'route'))
+    jobs:
+      - deployment: Canary50
+        displayName: 50 percent canary
+        environment: canary
+        strategy:
+          runOnce:
+            deploy:
+              steps:
+                - checkout: self
+                - download: none
+                - template: templates/clean-ci-artifact.yml
+                - download: ciBuild
+                  artifact: drop
+                - template: templates/verify-ci-artifact.yml
+                - template: templates/canary-route.yml
+                  parameters:
+                    azureServiceConnection: ${{ parameters.azureServiceConnection }}
+                    resourceGroup: ${{ parameters.resourceGroup }}
+                    webAppName: ${{ parameters.webAppName }}
+                    productionBaseUrl: ${{ parameters.productionBaseUrl }}
+                    baselineSha: ${{ parameters.expectedBaselineSha }}
+                    baselineVersion: ${{ parameters.expectedBaselineVersion }}
+                    candidateSha: ${{ parameters.expectedCandidateSha }}
+                    candidateVersion: $(CiVersion)
+                    percentage: 50
+                    minimumCandidateRequests: 5
+
+  - stage: Rollback
+    displayName: Clear routing after failure
+    dependsOn:
+      - DeployCanary
+      - Canary10
+      - Canary50
+    condition: and(failed(), eq('${{ parameters.action }}', 'route'))
+    jobs:
+      - deployment: ClearRouting
+        displayName: Clear canary routing
+        environment: canary-rollback
+        strategy:
+          runOnce:
+            deploy:
+              steps:
+                - checkout: self
+                - download: none
+                - template: templates/clear-traffic-routing.yml
+                  parameters:
+                    azureServiceConnection: ${{ parameters.azureServiceConnection }}
+                    resourceGroup: ${{ parameters.resourceGroup }}
+                    webAppName: ${{ parameters.webAppName }}
+                    productionBaseUrl: ${{ parameters.productionBaseUrl }}
+                    baselineSha: ${{ parameters.expectedBaselineSha }}
+                    baselineVersion: ${{ parameters.expectedBaselineVersion }}
+
+  - stage: RollbackManual
+    displayName: Clear routing
+    dependsOn: []
+    condition: eq('${{ parameters.action }}', 'rollback')
+    jobs:
+      - deployment: ClearRoutingManual
+        displayName: Clear canary routing
+        environment: canary-rollback
+        strategy:
+          runOnce:
+            deploy:
+              steps:
+                - checkout: self
+                - download: none
+                - template: templates/clear-traffic-routing.yml
+                  parameters:
+                    azureServiceConnection: ${{ parameters.azureServiceConnection }}
+                    resourceGroup: ${{ parameters.resourceGroup }}
+                    webAppName: ${{ parameters.webAppName }}
+                    productionBaseUrl: ${{ parameters.productionBaseUrl }}
+                    baselineSha: ${{ parameters.expectedBaselineSha }}
+                    baselineVersion: ${{ parameters.expectedBaselineVersion }}

@@ -1,0 +1,87 @@
+trigger: none
+pr:
+  branches:
+    include:
+      - main
+      - master
+
+parameters:
+  - name: agentPool
+    type: string
+    default: AZ400-SelfHosted-Sandbox
+  - name: action
+    type: string
+    default: validate
+    values:
+      - validate
+      - plan
+  - name: azureServiceConnection
+    type: string
+    default: <azure-service-connection>
+  - name: subscriptionId
+    type: string
+    default: <subscription-id>
+  - name: groupPostfix
+    type: string
+    default: demo
+  - name: location
+    type: string
+    default: eastus
+  - name: enableAks
+    type: boolean
+    default: false
+
+pool:
+  ${{ if eq(parameters.agentPool, 'Hosted') }}:
+    vmImage: ubuntu-latest
+  ${{ else }}:
+    name: ${{ parameters.agentPool }}
+    demands:
+      - Agent.OS -equals Linux
+
+stages:
+  - stage: Validate
+    jobs:
+      - job: BicepBuild
+        steps:
+          - pwsh: |
+              $ErrorActionPreference = 'Stop'
+              New-Item -ItemType Directory -Force -Path dist | Out-Null
+              az bicep build --file infra/bicep/main.bicep --outfile dist/main.json
+              if ($LASTEXITCODE -ne 0) { throw 'Bicep build failed.' }
+            displayName: Build Bicep without Azure credentials
+
+  - ${{ if eq(parameters.action, 'plan') }}:
+      - stage: WhatIf
+        dependsOn: Validate
+        condition: and(succeeded(), ne(variables['Build.Reason'], 'PullRequest'))
+        jobs:
+          - job: Plan
+            steps:
+              - task: AzureCLI@2
+                displayName: Subscription-scoped Bicep what-if
+                env:
+                  EXPECTED_SUBSCRIPTION: ${{ parameters.subscriptionId }}
+                  GROUP_POSTFIX: ${{ parameters.groupPostfix }}
+                  LOCATION: ${{ parameters.location }}
+                  ENABLE_AKS: ${{ parameters.enableAks }}
+                inputs:
+                  azureSubscription: ${{ parameters.azureServiceConnection }}
+                  scriptType: pscore
+                  scriptLocation: inlineScript
+                  inlineScript: |
+                    $ErrorActionPreference = 'Stop'
+                    if ($env:EXPECTED_SUBSCRIPTION -notmatch '^[0-9a-fA-F-]{36}$' -or
+                        $env:GROUP_POSTFIX -notmatch '^[A-Za-z0-9-]{2,30}$' -or
+                        $env:LOCATION -notmatch '^[A-Za-z0-9]+$') {
+                      throw 'Set the subscription, resource-group postfix and region.'
+                    }
+                    $actual = az account show --query id -o tsv
+                    if ($LASTEXITCODE -ne 0 -or $actual.Trim() -ine $env:EXPECTED_SUBSCRIPTION) {
+                      throw 'The service connection subscription does not match the approved target.'
+                    }
+                    Write-Host "What-if target: subscription $actual; AZ400-ESHOP-$env:GROUP_POSTFIX"
+                    $aks = $env:ENABLE_AKS.ToLowerInvariant()
+                    az deployment sub what-if --location $env:LOCATION --template-file infra/bicep/main.bicep `
+                      --parameters "groupPostfix=$env:GROUP_POSTFIX" "location=$env:LOCATION" "enableAks=$aks"
+                    if ($LASTEXITCODE -ne 0) { throw 'Bicep what-if failed.' }

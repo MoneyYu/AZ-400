@@ -6,3 +6,11 @@
 dist/
 .vs/
 *.user
+**/.terraform/
+**/*.tfstate
+**/*.tfstate.*
+**/*.tfvars
+**/.env
+**/.env.*
+**/*.pfx
+**/*.key

@@ -170,15 +170,167 @@ Restoring an older marker-free snapshot can discard newer orders and is not a
 routine rollback.
 
 `Contoso.eShop.Core` is independently packable and has no Azure dependencies.
-Web and Infrastructure currently use project references. The
-`UseNuGetCorePackage` property is reserved for a later package-mode consumer;
-it does not yet switch these references.
+Web and Infrastructure use project references by default. Package mode switches
+both to the requested Core package and stamps `/api/info` with `pricingSource =
+NuGet package`; the package builder uses an isolated NuGet cache.
 
 Custom OpenTelemetry instruments include `eshop.experiment.impression`,
 `eshop.experiment.conversion`, `eshop.order.value`, and
 `eshop.experiment.checkout_duration_ms`; measurements carry the experiment,
 variant, pseudonymous session, slot, version, and Git SHA tags. Treat session
 tags as high-cardinality telemetry and restrict access accordingly.
+
+## Delivery, export, and recovery
+
+These are classroom assets, not a production security baseline. The Web app,
+including administration, orders, and diagnostics when enabled, has **no
+authentication**. Restrict network access, use fictional data, and protect the
+storage connection, Data Protection key ring, and pipeline artifacts. Azure
+resources incur charges. Do not run deployment, traffic, or cleanup commands
+without separate authorization for the subscription, resource group, and app.
+
+### Export and package
+
+From the repository root, choose an empty destination outside the eShop source
+tree:
+
+```powershell
+$destination = '<empty-class-repository-directory>'
+.\DEMO\ESHOP\scripts\Export-EShopDemoRepo.ps1 -Destination $destination
+```
+
+The export is a flat, independent tree with seed data and pipelines; build
+outputs and mutable state are excluded. Source and destination paths must not
+contain symbolic links or reparse points. Initialize and commit the exported
+directory as its own Git repository before connecting it to Azure DevOps.
+The YAML paths below assume that flat repository is the checkout root, not the
+course repository root.
+
+Build a ZIP from a clean checkout, using the machine's approved NuGet source:
+
+```powershell
+$sha = '<full-40-character-commit-sha>'
+$source = '<approved-nuget-source>'
+.\DEMO\ESHOP\scripts\Build-DeployPackage.ps1 -Version 1.1.0 -CommitSha $sha -Configuration Release -RestoreSource $source
+```
+
+The ZIP `dist\contoso-eshop-1.1.0.zip` has publish files at its root;
+`dist\package-manifest.json` records version, SHA, timestamp, and Core source.
+For package mode add `-UseNuGetCorePackage -CorePackageVersion 1.1.0` and,
+for an existing feed, `-CorePackageFeed <feed-url>`. Without that feed argument
+the script packs Core into its own isolated local feed. Authenticate to a
+private feed before invoking the script; do not put credentials in the URL.
+
+### Azure resources and slots
+
+`infra\bicep\main.bicep` targets a subscription and creates the dedicated
+`AZ400-ESHOP-<postfix>` resource group, Linux App Service with staging/canary,
+Storage, App Configuration, ACR, and monitoring. `enableAks` defaults to false;
+ACR is created either way. The generated storage connection is an app setting,
+not an output. Redeploying the template replaces the managed app-settings
+collection and reasserts defaults, including disabled experiments; preserve
+any separately managed settings before reapplying. After confirming the exact subscription, postfix, region,
+permissions, and cost boundary, an authorized operator can review and deploy:
+
+```powershell
+$subscription = '<subscription-id>'
+$location = '<azure-region>'
+$postfix = '<unique-class-postfix>'
+az deployment sub what-if --subscription $subscription --location $location --template-file .\DEMO\ESHOP\infra\bicep\main.bicep --parameters "groupPostfix=$postfix"
+# Only after separate deployment approval:
+az deployment sub create --subscription $subscription --location $location --template-file .\DEMO\ESHOP\infra\bicep\main.bicep --parameters "groupPostfix=$postfix"
+```
+
+Deploy the ZIP to the selected slot with `scripts\Deploy-WebAppSlot.ps1`, passing
+`-ResourceGroup`, `-WebAppName`, `-Slot staging`, `-PackagePath`,
+`-ExpectedVersion`, and `-ExpectedSha`; omit `-Slot` for a deliberately approved
+initial production deployment. Verify `/health/ready` and `/api/info` on each
+slot. Follow **Azure order-reader rollout and rollback** above before allowing
+writes or swapping, and record a compatible baseline version/SHA for recovery.
+
+The App Service identities need App Configuration Data Reader; allow time for
+RBAC propagation. App Service resolves the scalar `FeatureFlags:*` and
+`FeatureTargets:CheckoutV2Experiment:0` references into environment variables.
+These are platform references, not an in-process live-refresh provider: restart
+the affected site/slot to fetch changes, then check `/api/info`. Unresolved
+references or readiness failures require checking identity, access, and settings
+before retrying. Other slots share the store and can pick up changed values
+later; coordinate them explicitly. See
+https://learn.microsoft.com/en-us/azure/app-service/app-service-configuration-references.
+
+### Azure Pipelines
+
+Create pipelines in the exported repository from `azure-pipelines\`. Name the
+CI pipeline `01-ci-build-test` so the CD pipeline resources resolve. The
+default pool is `AZ400-SelfHosted-Sandbox`; choose `Hosted` or configure the
+documented Linux/Windows capabilities, approved feeds, native Trivy, service
+connection, and environment checks for the chosen demos.
+
+| Pipeline | Action and recovery |
+| --- | --- |
+| `01`, `01b`, `02` | Build/test one SHA-stamped ZIP, inspect agent capabilities, or build/scan an image by digest. |
+| `03`, `03b` | Deploy the selected CI artifact to staging, approve/swap, or probe a swap/swap-back in the same job. Configure `production` approval checks and an unprotected `slot-rollback` recovery environment. |
+| `04` | Verify the baseline version/SHA, deploy the exact CI ZIP to canary, route 10% then 50%, and clear routing on failure. Keep `canary-rollback` ungated. |
+| `04b` | Publish a snapshot before changing the shared scalar flags. Toggle the banner or dark launch, or select `Beta`, `All`, or `Off` for checkout. Restore with the **prior** `snapshotRunId`; keep its artifact. |
+| `04c` | Generate at least 200 real visitor sessions and show `/api/experiments/summary`. Enable `CheckoutExperiment__Enabled` and set `CheckoutExperiment__RunId` first; restore the previous settings afterward. |
+| `05`, `06`, `07` | Roll out/undo an immutable AKS image, Bicep build/authorized what-if, or scan dependencies and files. |
+| `08`, `09` | Publish/promote Core and prove isolated feed restore, or temporarily enable diagnostics, verify telemetry, create a Boards Bug, and restore diagnostics. |
+
+For pipeline `02`, set `restoreSource` to a credential-free NuGet URL approved
+for the machine actually building the image: the Docker daemon for `docker`,
+or ACR for `acrBuild`. `auto` uses the image SDK's default sources and is safe
+only where those sources are approved. For direct `docker build`, supply
+`--build-arg RESTORE_SOURCE=<approved-nuget-url>`. Build arguments are not
+secrets; never include credentials, tokens, query strings, or fragments.
+Authenticated feeds require a separate secure build credential mechanism, which
+this example does not provide.
+
+`04b` rings are named-persona targeting, **not percentage rollout**: Beta
+targets `beta`, All sets the global flag, and Off uses a non-persona target.
+Off assumes no additional `FeatureTargets:CheckoutV2Experiment` entries are
+provided by other configuration sources.
+The measured checkout experiment is separate and overrides this flag's variant
+selection when enabled. Flag operations are not atomic across keys and do not
+lock out other writers; use an exclusive demo window. On a partial failure,
+restore the published snapshot and restart the intended slot. A stale snapshot
+is rejected before a new change; an explicit restore can overwrite newer
+changes, so confirm the store and snapshot first.
+
+### Traffic and Kubernetes
+
+Use only a disposable, approved target. The following commands actually create
+baskets, reviews, and/or orders; `-SimulateFault` additionally requests an
+intentional HTTP 500 and requires `Diagnostics:EnableSimulation=true`.
+
+```powershell
+$base = '<approved-demo-https-origin>'
+.\DEMO\ESHOP\scripts\Invoke-DemoTraffic.ps1 -BaseUrl $base -MaxRequests 25 -FailUnderPercent 100
+.\DEMO\ESHOP\scripts\Generate-DemoData.ps1 -BaseUrl $base -Rounds 3
+.\DEMO\ESHOP\scripts\Generate-TrafficAndExperiments.ps1 -BaseUrl $base -Sessions 200 -CompleteEvery 5 -ExpectedRunId '<enabled-run-id>'
+```
+
+The experiment uses the application's 50/50 hash allocation; a finite sample
+need not contain exactly 100 sessions per variant. Each completion is a real
+synthetic order, not an inferred conversion; do not treat generated conversion
+rates as customer evidence. Summaries are process-local, reset on restart, and
+are not shared with Public API. Use one Web instance and no canary routing for
+a complete classroom summary, or expect partial counts across instances.
+
+For AKS, the non-root .NET 10 image listens on port 8080. Replace the deliberately
+invalid image placeholder with a verified `registry/repository@sha256:<digest>`
+in a copy of `infra\k8s` before applying; bootstrap an initial deployment and
+record its revision and baseline SHA before using pipeline `05`. Its Service is
+`ClusterIP`, so provide a controlled ingress or port-forward for probes.
+The image points `TMPDIR` at writable `App_Data` for .NET diagnostic sockets;
+mount that directory when running with a read-only root filesystem.
+Supply `EShop__Storage__ConnectionString`, `APPLICATIONINSIGHTS_CONNECTION_STRING`,
+and any required flag/experiment environment variables through the optional
+`contoso-eshop-config` Secret or an approved secret mechanism; App Configuration
+is **not** automatically loaded in Kubernetes. Two local `emptyDir` replicas
+have separate mutable state and key rings: use shared Azure Table/Blob storage
+for meaningful multi-replica traffic. If rollout fails, use the recorded
+revision with `kubectl rollout undo`, then verify rollout status and `/api/info`;
+never roll back to an incompatible order reader.
 
 ## Local validation
 
@@ -189,6 +341,8 @@ dotnet restore .\DEMO\ESHOP\Contoso.eShop.sln --source <approved-nuget-source>
 dotnet build .\DEMO\ESHOP\Contoso.eShop.sln -c Release --no-restore
 dotnet test .\DEMO\ESHOP\Contoso.eShop.sln -c Release --no-build
 dotnet pack .\DEMO\ESHOP\src\Contoso.eShop.Core\Contoso.eShop.Core.csproj -c Release --no-build -o .\DEMO\ESHOP\dist\nupkg
+az bicep build --file .\DEMO\ESHOP\infra\bicep\main.bicep --stdout | Out-Null
+Invoke-Pester -Script .\DEMO\ESHOP\tests\PipelineContract.Tests.ps1
 ```
 
 The tests do not require a live Azure account.

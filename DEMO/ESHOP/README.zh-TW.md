@@ -141,13 +141,151 @@ Web 與 PublicApi 的讀取器會略過標記；`71dece2` 讀取器則會將每�
 訂單，不能視為一般回滾作業。
 
 `Contoso.eShop.Core` 可獨立封裝，且不相依 Azure。Web 與 Infrastructure
-目前使用專案參照。`UseNuGetCorePackage` 屬於保留給後續套件模式使用端的
-屬性，目前不會切換這些參照。
+預設使用專案參照。套件模式會將兩者切換為指定的 Core 套件，並使 `/api/info`
+顯示 `pricingSource = NuGet package`；封裝指令使用隔離的 NuGet 快取。
 
 自訂 OpenTelemetry instruments 包含 `eshop.experiment.impression`、
 `eshop.experiment.conversion`、`eshop.order.value` 與
 `eshop.experiment.checkout_duration_ms`；量測帶有實驗、variant、假名化
 session、slot、版本及 Git SHA 標籤。session 屬高基數遙測，應限制其存取。
+
+## 交付、匯出與復原
+
+這些資產僅供課堂示範，不是正式環境的安全基準。Web 應用程式（包含管理、
+訂單，以及啟用時的診斷功能）**沒有驗證機制**。請限制網路存取、使用虛構
+資料，並保護儲存體連線資訊、Data Protection 金鑰環及管線成品。Azure 資源
+會產生費用。未另行確認訂用帳戶、資源群組及應用程式的授權範圍前，請勿執行
+部署、流量或清理指令。
+
+### 匯出與封裝
+
+從存放庫根目錄執行，目的地必須是 eShop 原始碼目錄以外的空目錄：
+
+```powershell
+$destination = '<empty-class-repository-directory>'
+.\DEMO\ESHOP\scripts\Export-EShopDemoRepo.ps1 -Destination $destination
+```
+
+匯出結果為獨立的扁平目錄，包含種子資料與管線，不包含建置輸出或可變狀態；
+來源與目的地路徑不可包含符號連結或 reparse point。
+連接 Azure DevOps 前，請在匯出目錄初始化並提交獨立 Git 存放庫。下列 YAML
+路徑以扁平匯出存放庫的 checkout 根目錄為基準，不是課程存放庫根目錄。
+
+從乾淨的 checkout 建立 ZIP，使用該機器核准的 NuGet 來源：
+
+```powershell
+$sha = '<full-40-character-commit-sha>'
+$source = '<approved-nuget-source>'
+.\DEMO\ESHOP\scripts\Build-DeployPackage.ps1 -Version 1.1.0 -CommitSha $sha -Configuration Release -RestoreSource $source
+```
+
+`dist\contoso-eshop-1.1.0.zip` 的根目錄即為發佈內容；
+`dist\package-manifest.json` 記錄版本、SHA、時間與 Core 來源。套件模式請
+加上 `-UseNuGetCorePackage -CorePackageVersion 1.1.0`；使用既有 feed 時再
+加上 `-CorePackageFeed <feed-url>`。未指定 feed 時，指令會將 Core 封裝至
+自己的隔離本機 feed。使用私人 feed 前須先完成驗證，不要在 URL 中放入認證。
+
+### Azure 資源與 slot
+
+`infra\bicep\main.bicep` 的目標範圍是訂用帳戶，會建立專用的
+`AZ400-ESHOP-<postfix>` 資源群組、Linux App Service 與 staging/canary、
+Storage、App Configuration、ACR 及監視資源。`enableAks` 預設為 false；
+無論是否啟用 AKS 都會建立 ACR。產生的儲存體連線資訊放在 app setting，不會
+作為輸出。重新部署範本會取代受管理的 app settings 集合並重新套用預設值
+（包含停用實驗）；重新套用前請保留另外管理的設定。確認訂用帳戶、postfix、
+區域、權限與費用範圍後，授權操作人員可
+先檢視再部署：
+
+```powershell
+$subscription = '<subscription-id>'
+$location = '<azure-region>'
+$postfix = '<unique-class-postfix>'
+az deployment sub what-if --subscription $subscription --location $location --template-file .\DEMO\ESHOP\infra\bicep\main.bicep --parameters "groupPostfix=$postfix"
+# 只有另行取得部署授權後才能執行：
+az deployment sub create --subscription $subscription --location $location --template-file .\DEMO\ESHOP\infra\bicep\main.bicep --parameters "groupPostfix=$postfix"
+```
+
+使用 `scripts\Deploy-WebAppSlot.ps1` 將 ZIP 部署至指定 slot，傳入
+`-ResourceGroup`、`-WebAppName`、`-Slot staging`、`-PackagePath`、
+`-ExpectedVersion` 與 `-ExpectedSha`；只有在首次正式站部署已明確獲准時才
+省略 `-Slot`。逐一驗證各 slot 的 `/health/ready` 與 `/api/info`。允許寫入
+或交換前，請先遵循上方「Azure 訂單讀取器上線與回滾」，並記錄相容的基準
+版本及 SHA，以供復原。
+
+App Service 身分需要 App Configuration Data Reader；角色指派可能需要時間
+傳播。App Service 將純量 `FeatureFlags:*` 與
+`FeatureTargets:CheckoutV2Experiment:0` 參照解析成環境變數。這是平台參照，
+並非程序內即時重新整理提供者：變更後請重新啟動受影響的站台或 slot，再檢查
+`/api/info`。若參照無法解析或 readiness 失敗，請先檢查身分、權限與設定，
+再重試。其他 slot 共用相同 store，之後也可能讀到變更；請明確協調。參考：
+https://learn.microsoft.com/en-us/azure/app-service/app-service-configuration-references。
+
+### Azure Pipelines
+
+在匯出存放庫中，從 `azure-pipelines\` 建立管線。CI 管線命名為
+`01-ci-build-test`，供 CD 的 pipeline resource 參照。預設集區是
+`AZ400-SelfHosted-Sandbox`；可選 `Hosted`，或依所選示範設定 Linux/Windows
+能力、核准的 feed、原生 Trivy、service connection 與 environment 檢查。
+
+| 管線 | 操作與復原 |
+| --- | --- |
+| `01`、`01b`、`02` | 建置及測試一次 SHA 戳記 ZIP、檢查 agent 能力，或建置及掃描具 digest 的映像。 |
+| `03`、`03b` | 將所選 CI 成品部署至 staging、核准並交換，或在同一 job 中持續探測交換與換回。設定 `production` 核准檢查及不受保護的 `slot-rollback` 復原 environment。 |
+| `04` | 驗證基準版本/SHA，將精確的 CI ZIP 部署至 canary，再分流 10% 與 50%；失敗時清除分流。`canary-rollback` 不應設定核准關卡。 |
+| `04b` | 更改共用純量旗標前先發佈快照；可切換 banner、dark launch，或選擇結帳的 `Beta`、`All`、`Off`。還原時指定**先前**的 `snapshotRunId`，並保留其成品。 |
+| `04c` | 產生至少 200 個真實訪客工作階段，顯示 `/api/experiments/summary`。先啟用 `CheckoutExperiment__Enabled` 並設定 `CheckoutExperiment__RunId`；完成後還原原設定。 |
+| `05`、`06`、`07` | 推進或還原不可變 AKS 映像、Bicep build／經授權的 what-if，或掃描相依套件與檔案。 |
+| `08`、`09` | 發佈／升級 Core 並驗證隔離 feed 還原，或暫時啟用診斷、驗證遙測、建立 Boards Bug，最後還原診斷設定。 |
+
+`02` 管線的 `restoreSource` 請指定無憑證、且供實際建置映像的機器使用之核准
+NuGet URL：`docker` 看 Docker daemon，`acrBuild` 看 ACR。`auto` 會使用映像中
+SDK 的預設來源，只有這些來源獲准時才能使用。直接執行 `docker build` 時可加上
+`--build-arg RESTORE_SOURCE=<approved-nuget-url>`。建置參數不是秘密，禁止放入
+憑證、權杖、query string 或 fragment。需要驗證的 feed 必須另外使用安全的建置
+憑證機制；此範例未提供該機制。
+
+`04b` 的 ring 使用指定 persona，**不是百分比分流**：Beta 指向 `beta`、
+All 設定全域旗標，Off 使用不屬於任何 persona 的目標。受量測的結帳實驗是
+另一項設定；Off 假設其他設定來源沒有額外的
+`FeatureTargets:CheckoutV2Experiment` 項目。啟用實驗時會覆蓋此旗標對
+variant 的選擇。跨多個鍵的旗標操作不是
+原子的，也不會鎖住其他寫入者，請使用獨占示範時段。若部分操作失敗，請還原
+已發佈快照並重新啟動目標 slot。新變更前會拒絕過期快照；明確執行 restore
+仍可能覆寫後續變更，因此請先確認 store 與快照。
+
+### 流量與 Kubernetes
+
+僅可使用已授權、可重建的示範目標。下列指令會實際建立購物籃、評論及／或
+訂單；`-SimulateFault` 另會刻意要求一個 HTTP 500，且必須先設
+`Diagnostics:EnableSimulation=true`。
+
+```powershell
+$base = '<approved-demo-https-origin>'
+.\DEMO\ESHOP\scripts\Invoke-DemoTraffic.ps1 -BaseUrl $base -MaxRequests 25 -FailUnderPercent 100
+.\DEMO\ESHOP\scripts\Generate-DemoData.ps1 -BaseUrl $base -Rounds 3
+.\DEMO\ESHOP\scripts\Generate-TrafficAndExperiments.ps1 -BaseUrl $base -Sessions 200 -CompleteEvery 5 -ExpectedRunId '<enabled-run-id>'
+```
+
+實驗使用應用程式的 50/50 雜湊分配；有限樣本不保證每個 variant 都恰為
+100 個工作階段。每次完成結帳都是真實寫入的合成訂單，不是推估轉換；不要將
+產生的轉換率當成客戶行為證據。摘要屬程序本機資料，重新啟動時會重設，也不
+與 Public API 共用。若要在課堂看到完整摘要，請使用單一 Web 執行個體並停用
+canary 分流；多執行個體可能只顯示部分數量。
+
+AKS 的非 root .NET 10 映像使用 port 8080。套用前請在 `infra\k8s` 的副本中，
+將刻意設為無效的映像位置換成已驗證的
+`registry/repository@sha256:<digest>`；使用 `05` 管線前先建立初始部署，
+並記錄 revision 與基準 SHA。Service 為 `ClusterIP`，請提供受控 ingress 或
+port-forward 供探測使用。映像將 `TMPDIR` 指向可寫入的 `App_Data`，供
+.NET diagnostic socket 使用；以唯讀根檔案系統執行時請掛載該目錄。
+透過選用的 `contoso-eshop-config` Secret 或核准的
+秘密管理機制提供 `EShop__Storage__ConnectionString`、
+`APPLICATIONINSIGHTS_CONNECTION_STRING` 及所需的旗標／實驗環境變數；
+Kubernetes **不會**自動載入 App Configuration。兩個本機 `emptyDir` replica
+的可變狀態與金鑰環彼此獨立；有意義的多 replica 流量須使用共用 Azure
+Table/Blob 儲存體。若 rollout 失敗，以記錄的 revision 執行
+`kubectl rollout undo`，再驗證 rollout 狀態與 `/api/info`；切勿回滾至不相容
+的訂單讀取器。
 
 ## 本機驗證
 
@@ -158,6 +296,8 @@ dotnet restore .\DEMO\ESHOP\Contoso.eShop.sln --source <approved-nuget-source>
 dotnet build .\DEMO\ESHOP\Contoso.eShop.sln -c Release --no-restore
 dotnet test .\DEMO\ESHOP\Contoso.eShop.sln -c Release --no-build
 dotnet pack .\DEMO\ESHOP\src\Contoso.eShop.Core\Contoso.eShop.Core.csproj -c Release --no-build -o .\DEMO\ESHOP\dist\nupkg
+az bicep build --file .\DEMO\ESHOP\infra\bicep\main.bicep --stdout | Out-Null
+Invoke-Pester -Script .\DEMO\ESHOP\tests\PipelineContract.Tests.ps1
 ```
 
 測試不需要即時 Azure 帳戶。

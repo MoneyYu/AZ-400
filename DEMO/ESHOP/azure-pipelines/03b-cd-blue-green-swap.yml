@@ -1,0 +1,161 @@
+# Start the continuous probe in the same deployment job, after any Environment checks.
+# Keep blue-green unprotected for this classroom demonstration.
+trigger: none
+pr: none
+
+parameters:
+  - name: azureServiceConnection
+    type: string
+    default: <azure-service-connection>
+  - name: resourceGroup
+    type: string
+    default: <resource-group>
+  - name: webAppName
+    type: string
+    default: <webapp-name>
+  - name: productionBaseUrl
+    type: string
+    default: <https://app.azurewebsites.net>
+  - name: expectedBaselineSha
+    type: string
+    default: <baseline-sha>
+  - name: expectedBaselineVersion
+    type: string
+    default: <baseline-version>
+  - name: expectedCandidateSha
+    type: string
+    default: <candidate-sha>
+  - name: action
+    type: string
+    default: deploy
+    values:
+      - deploy
+      - rollback
+  - name: agentPool
+    type: string
+    default: AZ400-SelfHosted-Sandbox
+
+resources:
+  pipelines:
+    - pipeline: ciBuild
+      source: 01-ci-build-test
+      trigger: none
+
+pool:
+  ${{ if eq(parameters.agentPool, 'Hosted') }}:
+    vmImage: ubuntu-latest
+  ${{ else }}:
+    name: ${{ parameters.agentPool }}
+    demands:
+      - Agent.OS -equals Linux
+
+stages:
+  - stage: BlueGreen
+    displayName: Blue-green swap or swap-back
+    jobs:
+      - deployment: Swap
+        displayName: Observe swap under traffic
+        environment: blue-green
+        timeoutInMinutes: 20
+        strategy:
+          runOnce:
+            deploy:
+              steps:
+                - checkout: self
+                - download: none
+                - template: templates/clean-ci-artifact.yml
+                - download: ciBuild
+                  artifact: drop
+                - template: templates/verify-ci-artifact.yml
+                - task: AzureCLI@2
+                  displayName: Probe and swap
+                  timeoutInMinutes: 18
+                  env:
+                    RESOURCE_GROUP: ${{ parameters.resourceGroup }}
+                    WEB_APP_NAME: ${{ parameters.webAppName }}
+                    PRODUCTION_BASE_URL: ${{ parameters.productionBaseUrl }}
+                    BASELINE_SHA: ${{ parameters.expectedBaselineSha }}
+                    BASELINE_VERSION: ${{ parameters.expectedBaselineVersion }}
+                    CANDIDATE_SHA: ${{ parameters.expectedCandidateSha }}
+                    CI_VERSION: $(CiVersion)
+                    CI_SOURCE_SHA: $(resources.pipeline.ciBuild.sourceCommit)
+                    ACTION: ${{ parameters.action }}
+                  inputs:
+                    azureSubscription: ${{ parameters.azureServiceConnection }}
+                    scriptType: pscore
+                    scriptLocation: inlineScript
+                    inlineScript: |
+                      $ErrorActionPreference = 'Stop'
+                      foreach ($value in @($env:RESOURCE_GROUP, $env:WEB_APP_NAME, $env:PRODUCTION_BASE_URL)) {
+                        if ([string]::IsNullOrWhiteSpace($value) -or $value -match '[<>]') { throw 'Set the resource, app and production URL.' }
+                      }
+                      foreach ($sha in @($env:BASELINE_SHA, $env:CANDIDATE_SHA, $env:CI_SOURCE_SHA)) {
+                        if ($sha -notmatch '^[0-9a-fA-F]{40}$') { throw 'Supply full baseline and candidate SHAs.' }
+                      }
+                      if ($env:BASELINE_SHA -ieq $env:CANDIDATE_SHA -or $env:CANDIDATE_SHA -ine $env:CI_SOURCE_SHA) {
+                        throw 'Baseline and candidate must differ; candidate must match the selected successful CI run.'
+                      }
+                      foreach ($version in @($env:BASELINE_VERSION, $env:CI_VERSION)) {
+                        ./scripts/Resolve-DemoVersion.ps1 -Version $version | Out-Null
+                      }
+                      $appJson = az webapp show -g $env:RESOURCE_GROUP -n $env:WEB_APP_NAME -o json
+                      if ($LASTEXITCODE -ne 0) { throw 'Could not discover the production web app.' }
+                      $app = $appJson | ConvertFrom-Json
+                      $url = $null
+                      if (-not [Uri]::TryCreate($env:PRODUCTION_BASE_URL, [UriKind]::Absolute, [ref]$url) -or
+                          $url.Scheme -ne 'https' -or $url.Host -notin @($app.hostNames)) {
+                        throw 'Production URL must be an HTTPS hostname assigned to this web app.'
+                      }
+                      $stagingHost = az webapp show -g $env:RESOURCE_GROUP -n $env:WEB_APP_NAME --slot staging --query defaultHostName -o tsv
+                      if ($LASTEXITCODE -ne 0 -or -not $stagingHost) { throw 'Could not discover the staging hostname.' }
+                      $beforeProduction = if ($env:ACTION -eq 'deploy') { $env:BASELINE_SHA } else { $env:CANDIDATE_SHA }
+                      $beforeStaging = if ($env:ACTION -eq 'deploy') { $env:CANDIDATE_SHA } else { $env:BASELINE_SHA }
+                      $beforeProductionVersion = if ($env:ACTION -eq 'deploy') { $env:BASELINE_VERSION } else { $env:CI_VERSION }
+                      $beforeStagingVersion = if ($env:ACTION -eq 'deploy') { $env:CI_VERSION } else { $env:BASELINE_VERSION }
+                      ./scripts/Assert-DemoInfo.ps1 -BaseUrl $env:PRODUCTION_BASE_URL -ExpectedSha $beforeProduction -ExpectedVersion $beforeProductionVersion | Out-Null
+                      ./scripts/Assert-DemoInfo.ps1 -BaseUrl "https://$($stagingHost.Trim())" -ExpectedSha $beforeStaging -ExpectedVersion $beforeStagingVersion | Out-Null
+
+                      $id = [guid]::NewGuid().ToString('N')
+                      $readyFile = Join-Path $env:AGENT_TEMPDIRECTORY "probe-$id.ready"
+                      $stopFile = Join-Path $env:AGENT_TEMPDIRECTORY "probe-$id.stop"
+                      $logFile = Join-Path $env:AGENT_TEMPDIRECTORY "probe-$id.log"
+                      $trafficScript = Join-Path $env:BUILD_SOURCESDIRECTORY 'scripts/Invoke-DemoTraffic.ps1'
+                      $probe = Start-Job -ArgumentList $trafficScript, $env:PRODUCTION_BASE_URL, $readyFile, $stopFile, $env:BASELINE_SHA, $env:CANDIDATE_SHA, $env:BASELINE_VERSION, $env:CI_VERSION -ScriptBlock {
+                        param($script, $base, $ready, $stop, $baseline, $candidate, $baselineVersion, $candidateVersion)
+                        $versions = @{ $baseline = $baselineVersion; $candidate = $candidateVersion }
+                        & $script -BaseUrl $base -Path '/api/info?x-ms-routing-name=self' `
+                          -DurationSeconds 900 -IntervalMilliseconds 250 -FailUnderPercent 100 `
+                          -ExpectedShas @($baseline, $candidate) -RequireExactSha -ExpectedVersionBySha $versions `
+                          -ReadyFile $ready -StopFile $stop
+                      }
+                      try {
+                        $deadline = (Get-Date).AddSeconds(60)
+                        while (-not (Test-Path -LiteralPath $readyFile) -and $probe.State -eq 'Running' -and (Get-Date) -lt $deadline) {
+                          Start-Sleep -Milliseconds 200
+                        }
+                        if (-not (Test-Path -LiteralPath $readyFile) -or $probe.State -ne 'Running') {
+                          throw 'The traffic probe did not become ready; no swap was attempted.'
+                        }
+                        az webapp deployment slot swap --resource-group $env:RESOURCE_GROUP `
+                          --name $env:WEB_APP_NAME --slot staging --target-slot production
+                        if ($LASTEXITCODE -ne 0) { throw 'Slot swap failed.' }
+                      }
+                      finally {
+                        $wasRunning = $probe.State -eq 'Running'
+                        [IO.File]::WriteAllText($stopFile, '')
+                        $finished = Wait-Job -Job $probe -Timeout 45
+                        if (-not $finished) { Stop-Job -Job $probe }
+                        $output = @(Receive-Job -Job $probe -Keep -ErrorAction SilentlyContinue 6>&1)
+                        $output | ForEach-Object { [string]$_ } | Set-Content -LiteralPath $logFile -Encoding utf8
+                        $output | ForEach-Object { Write-Host $_ }
+                        $reason = $probe.ChildJobs[0].JobStateInfo.Reason
+                        $probeState = $probe.State
+                        Remove-Job -Job $probe -Force
+                        Remove-Item -LiteralPath $readyFile, $stopFile -Force -ErrorAction SilentlyContinue
+                        Write-Host "Probe log: $logFile"
+                        if (-not $wasRunning -or -not $finished -or $probeState -ne 'Completed') {
+                          throw "Probe failed, timed out, or ended before the swap completed: $reason"
+                        }
+                      }
+                      ./scripts/Assert-DemoInfo.ps1 -BaseUrl $env:PRODUCTION_BASE_URL -ExpectedSha $beforeStaging -ExpectedVersion $beforeStagingVersion | Out-Null
+                      ./scripts/Assert-DemoInfo.ps1 -BaseUrl "https://$($stagingHost.Trim())" -ExpectedSha $beforeProduction -ExpectedVersion $beforeProductionVersion | Out-Null

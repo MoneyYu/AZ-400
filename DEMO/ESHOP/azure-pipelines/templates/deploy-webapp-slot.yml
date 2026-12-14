@@ -1,0 +1,64 @@
+# 部署到 App Service slot。slotName 空字串或 production 代表正式站台，不會傳 --slot。
+parameters:
+  - name: azureServiceConnection
+    type: string
+  - name: resourceGroup
+    type: string
+  - name: webAppName
+    type: string
+  - name: packagePath
+    type: string
+  - name: slotName
+    type: string
+    default: ""
+  - name: expectedVersion
+    type: string
+    default: ""
+  - name: expectedSha
+    type: string
+    default: ""
+  - name: strictIdentity
+    type: boolean
+    default: false
+
+steps:
+  - task: AzureCLI@2
+    displayName: Zip-deploy and verify slot
+    env:
+      RESOURCE_GROUP: ${{ parameters.resourceGroup }}
+      WEB_APP_NAME: ${{ parameters.webAppName }}
+      PACKAGE_PATH: ${{ parameters.packagePath }}
+      SLOT_NAME: ${{ parameters.slotName }}
+      EXPECTED_VERSION: ${{ parameters.expectedVersion }}
+      EXPECTED_SHA: ${{ parameters.expectedSha }}
+      STRICT_IDENTITY: ${{ parameters.strictIdentity }}
+    inputs:
+      azureSubscription: ${{ parameters.azureServiceConnection }}
+      scriptType: pscore
+      scriptLocation: inlineScript
+      inlineScript: |
+        $ErrorActionPreference = 'Stop'
+        foreach ($value in @($env:RESOURCE_GROUP, $env:WEB_APP_NAME)) {
+          if ([string]::IsNullOrWhiteSpace($value) -or $value -match '[<>]') { throw 'Set resource group and web app name.' }
+        }
+        if ($env:STRICT_IDENTITY -eq 'True' -and $env:EXPECTED_SHA -notmatch '^[0-9a-fA-F]{40}$') {
+          throw 'Strict deployment requires a full expected source SHA.'
+        }
+        $zip = @(Get-Item -Path $env:PACKAGE_PATH)
+        if ($zip.Count -ne 1) { throw "Expected one ZIP at $env:PACKAGE_PATH." }
+        $slotArgs = @{}
+        $slot = $env:SLOT_NAME
+        if (-not [string]::IsNullOrWhiteSpace($slot) -and $slot -ne 'production') {
+          $slotArgs.Slot = $slot
+        }
+        ./scripts/Deploy-WebAppSlot.ps1 @slotArgs `
+          -ResourceGroup $env:RESOURCE_GROUP -WebAppName $env:WEB_APP_NAME `
+          -PackagePath $zip[0].FullName -ExpectedVersion $env:EXPECTED_VERSION -ExpectedSha $env:EXPECTED_SHA
+        if ($env:STRICT_IDENTITY -eq 'True') {
+          $args = @('webapp','show','--resource-group',$env:RESOURCE_GROUP,'--name',$env:WEB_APP_NAME,'--query','defaultHostName','-o','tsv')
+          if ($slotArgs.Slot) { $args += @('--slot', $slotArgs.Slot) }
+          $siteHost = az @args
+          if ($LASTEXITCODE -ne 0 -or -not $siteHost) { throw 'Could not resolve the slot hostname.' }
+          ./scripts/Assert-DemoInfo.ps1 -BaseUrl "https://$($siteHost.Trim())" `
+            -ExpectedVersion $env:EXPECTED_VERSION -ExpectedSha $env:EXPECTED_SHA | Out-Null
+        }

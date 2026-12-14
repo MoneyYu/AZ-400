@@ -1,0 +1,26 @@
+# Reuse a native installation or verify the pinned binary in the job's writable directory.
+steps:
+  - bash: |
+      set -euo pipefail
+      if command -v trivy >/dev/null 2>&1; then
+        trivy --version
+        exit 0
+      fi
+      version=0.58.1
+      case "$(uname -m)" in
+        x86_64) arch=64bit ;;
+        aarch64|arm64) arch=ARM64 ;;
+        *) echo "Unsupported Trivy architecture: $(uname -m)" >&2; exit 1 ;;
+      esac
+      bin="$AGENT_TEMPDIRECTORY/trivy-$version"
+      mkdir -p "$bin"
+      archive="trivy_${version}_Linux-${arch}.tar.gz"
+      base="https://github.com/aquasecurity/trivy/releases/download/v${version}"
+      curl -fsSL "$base/$archive" -o "$bin/$archive"
+      curl -fsSL "$base/trivy_${version}_checksums.txt" -o "$bin/checksums.txt"
+      (cd "$bin" && grep "  $archive$" checksums.txt | sha256sum --check)
+      tar -xzf "$bin/$archive" -C "$bin" trivy
+      chmod u+x "$bin/trivy"
+      echo "##vso[task.prependpath]$bin"
+      "$bin/trivy" --version
+    displayName: Prepare native Trivy

@@ -1,0 +1,164 @@
+# M07: publish to the base feed (@Local), optionally promote to @Release, then verify a clean restore.
+# Promotion is not reversible; this example builds a package-mode app but does not deploy it.
+trigger: none
+pr: none
+
+parameters:
+  - name: version
+    type: string
+    default: 1.1.0-beta.1
+  - name: feedName
+    type: string
+    default: <artifacts-feed>
+  - name: organizationUrl
+    type: string
+    default: <https://dev.azure.com/org>
+  - name: project
+    type: string
+    default: <project>
+  - name: promoteToRelease
+    type: boolean
+    default: false
+  - name: dependencySource
+    displayName: Dependency source (leave feed-only to use its upstreams)
+    type: string
+    default: feed-only
+  - name: agentPool
+    type: string
+    default: AZ400-SelfHosted-Sandbox
+
+pool:
+  ${{ if eq(parameters.agentPool, 'Hosted') }}:
+    vmImage: ubuntu-latest
+  ${{ else }}:
+    name: ${{ parameters.agentPool }}
+    demands:
+      - Agent.OS -equals Linux
+
+stages:
+  - stage: Publish
+    displayName: Pack push verify
+    jobs:
+      - job: Publish
+        steps:
+          - task: PowerShell@2
+            displayName: Validate feed inputs
+            env:
+              PACKAGE_VERSION: ${{ parameters.version }}
+              FEED_NAME: ${{ parameters.feedName }}
+              ORGANIZATION_URL: ${{ parameters.organizationUrl }}
+              PROJECT_NAME: ${{ parameters.project }}
+            inputs:
+              pwsh: true
+              targetType: inline
+              script: |
+                foreach ($value in @($env:FEED_NAME, $env:ORGANIZATION_URL, $env:PROJECT_NAME)) {
+                  if ([string]::IsNullOrWhiteSpace($value) -or $value -match '[<>\r\n]') { throw 'Set the feed, organization URL and project.' }
+                }
+                if ($env:FEED_NAME -notmatch '^[A-Za-z0-9._-]+$') { throw 'Invalid feed name.' }
+                $null = ./scripts/Resolve-DemoVersion.ps1 -Version $env:PACKAGE_VERSION
+                $orgUri = $null
+                if (-not [Uri]::TryCreate($env:ORGANIZATION_URL, [UriKind]::Absolute, [ref]$orgUri) -or
+                    $orgUri.Scheme -ne 'https' -or $orgUri.Host -ne 'dev.azure.com' -or
+                    $orgUri.AbsolutePath.Trim('/') -notmatch '^[A-Za-z0-9][A-Za-z0-9-]*$' -or $orgUri.Query -or $orgUri.Fragment) {
+                  throw 'Organization URL must be https://dev.azure.com/<organization>.'
+                }
+                if ($env:SYSTEM_COLLECTIONURI -and $env:SYSTEM_COLLECTIONURI.TrimEnd('/') -ine $orgUri.AbsoluteUri.TrimEnd('/')) {
+                  throw 'Use the same Azure DevOps organization as the running pipeline.'
+                }
+                $org = $orgUri.AbsolutePath.Trim('/')
+                $project = [Uri]::EscapeDataString($env:PROJECT_NAME)
+                $feed = [Uri]::EscapeDataString($env:FEED_NAME)
+                Write-Host "##vso[task.setvariable variable=PackageFeed]https://pkgs.dev.azure.com/$org/$project/_packaging/$feed"
+                Write-Host "##vso[task.setvariable variable=PackageApi]https://pkgs.dev.azure.com/$org/$project/_apis/packaging/feeds/$feed"
+
+          - task: UseDotNet@2
+            displayName: Setup .NET 10
+            inputs:
+              packageType: sdk
+              version: 10.x
+
+          - template: templates/dotnet-build.yml
+            parameters:
+              version: 1.0.0
+              skipTests: false
+
+          - task: PowerShell@2
+            displayName: Pack Contoso.eShop.Core
+            env:
+              PACKAGE_VERSION: ${{ parameters.version }}
+            inputs:
+              pwsh: true
+              targetType: inline
+              script: |
+                $versionInfo = ./scripts/Resolve-DemoVersion.ps1 -Version $env:PACKAGE_VERSION
+                $packProperties = @("-p:Version=$($versionInfo.Version)", '-p:PackageId=Contoso.eShop.Core')
+                if ($versionInfo.RequiresAssemblyVersionOverride) {
+                  $packProperties += @('-p:AssemblyVersion=0.0.0.0', '-p:FileVersion=0.0.0.0')
+                }
+                dotnet pack src/Contoso.eShop.Core/Contoso.eShop.Core.csproj -c Release -o dist/nupkg @packProperties
+                if ($LASTEXITCODE -ne 0) { throw 'dotnet pack failed.' }
+
+          - task: NuGetAuthenticate@1
+            displayName: Authenticate to Azure Artifacts
+
+          - task: PowerShell@2
+            displayName: Push package to @Local
+            env:
+              PACKAGE_VERSION: ${{ parameters.version }}
+              PACKAGE_FEED: $(PackageFeed)
+            inputs:
+              pwsh: true
+              targetType: inline
+              script: |
+                $package = Get-Item -LiteralPath "dist/nupkg/Contoso.eShop.Core.$env:PACKAGE_VERSION.nupkg"
+                dotnet nuget push $package.FullName --source "$env:PACKAGE_FEED/nuget/v3/index.json" `
+                  --api-key AzureDevOps
+                if ($LASTEXITCODE -ne 0) { throw 'Package push failed.' }
+                Write-Host "Published Contoso.eShop.Core $env:PACKAGE_VERSION to the base feed (@Local)."
+
+          - task: PowerShell@2
+            displayName: Promote to @Release
+            condition: and(succeeded(), eq(${{ parameters.promoteToRelease }}, true))
+            env:
+              SYSTEM_ACCESSTOKEN: $(System.AccessToken)
+              PACKAGE_VERSION: ${{ parameters.version }}
+              PACKAGE_API: $(PackageApi)
+            inputs:
+              pwsh: true
+              targetType: inline
+              script: |
+                if ([string]::IsNullOrWhiteSpace($env:SYSTEM_ACCESSTOKEN)) { throw 'The job authorization token is required.' }
+                $version = [Uri]::EscapeDataString($env:PACKAGE_VERSION)
+                $uri = "$env:PACKAGE_API/nuget/packages/Contoso.eShop.Core/versions/${version}?api-version=7.1"
+                $body = @{ views = @{ op = 'add'; path = '/views/-'; value = 'Release' } } | ConvertTo-Json -Depth 5
+                Invoke-RestMethod -Method Patch -Uri $uri -ContentType 'application/json' `
+                  -Headers @{ Authorization = "Bearer $env:SYSTEM_ACCESSTOKEN" } -Body $body | Out-Null
+                Write-Host "Promoted Contoso.eShop.Core $env:PACKAGE_VERSION from @Local to @Release."
+
+          - task: PowerShell@2
+            displayName: Verify clean feed restore
+            env:
+              PACKAGE_VERSION: ${{ parameters.version }}
+              PACKAGE_FEED: $(PackageFeed)
+              PROMOTE_TO_RELEASE: ${{ parameters.promoteToRelease }}
+              DEPENDENCY_SOURCE: ${{ parameters.dependencySource }}
+            inputs:
+              pwsh: true
+              targetType: inline
+              script: |
+                $ErrorActionPreference = 'Stop'
+                $view = if ($env:PROMOTE_TO_RELEASE -eq 'True') { '@Release' } else { '@Local' }
+                $feed = "$env:PACKAGE_FEED$view/nuget/v3/index.json"
+                $args = @{
+                  Version = '1.0.0'
+                  CommitSha = $env:BUILD_SOURCEVERSION
+                  UseNuGetCorePackage = $true
+                  CorePackageVersion = $env:PACKAGE_VERSION
+                  CorePackageFeed = $feed
+                  SkipTests = $true
+                }
+                $args.RestoreSource = if ($env:DEPENDENCY_SOURCE -eq 'feed-only') { $feed } else { $env:DEPENDENCY_SOURCE }
+                # The build script creates an isolated NUGET_PACKAGES and verifies the package's source.
+                ./scripts/Build-DeployPackage.ps1 @args
+                Write-Host "Clean package-mode build succeeded from $view. No app was deployed."

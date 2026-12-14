@@ -1,0 +1,12 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: contoso-eshop
+spec:
+  type: ClusterIP
+  selector:
+    app: contoso-eshop
+  ports:
+    - name: http
+      port: 80
+      targetPort: http

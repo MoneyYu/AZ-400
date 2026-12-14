@@ -1,0 +1,19 @@
+# Use the selected pipeline run, not the commit running the CD YAML.
+steps:
+  - task: PowerShell@2
+    displayName: Verify selected CI artifact
+    env:
+      EXPECTED_SHA: $(resources.pipeline.ciBuild.sourceCommit)
+      CI_RUN_ID: $(resources.pipeline.ciBuild.runID)
+      SYSTEM_ACCESSTOKEN: $(System.AccessToken)
+    inputs:
+      pwsh: true
+      targetType: inline
+      script: |
+        $artifact = ./scripts/Test-CiArtifact.ps1 `
+          -ArtifactPath (Join-Path $env:PIPELINE_WORKSPACE 'ciBuild/drop') `
+          -ExpectedSha $env:EXPECTED_SHA -RunId $env:CI_RUN_ID -VerifySuccessfulRun
+        Write-Host "Selected CI run=$env:CI_RUN_ID version=$($artifact.Version) SHA=$($artifact.SourceSha) ZIP SHA256=$($artifact.Sha256)"
+        Write-Host "##vso[task.setvariable variable=CiPackage]$($artifact.PackagePath)"
+        Write-Host "##vso[task.setvariable variable=CiVersion]$($artifact.Version)"
+        Write-Host "##vso[task.setvariable variable=CiSourceSha]$($artifact.SourceSha)"
