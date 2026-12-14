@@ -41,18 +41,17 @@ resources:
       source: 01-ci-build-test
       trigger: none
 
-pool:
-  ${{ if eq(parameters.agentPool, 'Hosted') }}:
-    vmImage: ubuntu-latest
-  ${{ else }}:
-    name: ${{ parameters.agentPool }}
-    demands:
-      - Agent.OS -equals Linux
-
 stages:
   - stage: DeployCanary
     displayName: Deploy selected CI ZIP
     condition: eq('${{ parameters.action }}', 'route')
+    pool:
+      ${{ if eq(parameters.agentPool, 'Hosted') }}:
+        vmImage: ubuntu-latest
+      ${{ else }}:
+        name: ${{ parameters.agentPool }}
+        demands:
+          - Agent.OS -equals Linux
     jobs:
       - deployment: DeployCanary
         displayName: Deploy canary slot
@@ -106,6 +105,13 @@ stages:
     displayName: Route 10 percent
     dependsOn: DeployCanary
     condition: and(succeeded(), eq('${{ parameters.action }}', 'route'))
+    pool:
+      ${{ if eq(parameters.agentPool, 'Hosted') }}:
+        vmImage: ubuntu-latest
+      ${{ else }}:
+        name: ${{ parameters.agentPool }}
+        demands:
+          - Agent.OS -equals Linux
     jobs:
       - deployment: Canary10
         displayName: 10 percent canary
@@ -136,6 +142,13 @@ stages:
     displayName: Route 50 percent
     dependsOn: Canary10
     condition: and(succeeded(), eq('${{ parameters.action }}', 'route'))
+    pool:
+      ${{ if eq(parameters.agentPool, 'Hosted') }}:
+        vmImage: ubuntu-latest
+      ${{ else }}:
+        name: ${{ parameters.agentPool }}
+        demands:
+          - Agent.OS -equals Linux
     jobs:
       - deployment: Canary50
         displayName: 50 percent canary
@@ -170,6 +183,13 @@ stages:
       - Canary10
       - Canary50
     condition: and(failed(), eq('${{ parameters.action }}', 'route'))
+    pool:
+      ${{ if eq(parameters.agentPool, 'Hosted') }}:
+        vmImage: ubuntu-latest
+      ${{ else }}:
+        name: ${{ parameters.agentPool }}
+        demands:
+          - Agent.OS -equals Linux
     jobs:
       - deployment: ClearRouting
         displayName: Clear canary routing
@@ -193,6 +213,13 @@ stages:
     displayName: Clear routing
     dependsOn: []
     condition: eq('${{ parameters.action }}', 'rollback')
+    pool:
+      ${{ if eq(parameters.agentPool, 'Hosted') }}:
+        vmImage: ubuntu-latest
+      ${{ else }}:
+        name: ${{ parameters.agentPool }}
+        demands:
+          - Agent.OS -equals Linux
     jobs:
       - deployment: ClearRoutingManual
         displayName: Clear canary routing

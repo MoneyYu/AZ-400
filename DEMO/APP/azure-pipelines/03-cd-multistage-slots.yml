@@ -34,18 +34,17 @@ resources:
       source: 01-ci-build-test
       trigger: none
 
-pool:
-  ${{ if eq(parameters.agentPool, 'Hosted') }}:
-    vmImage: ubuntu-latest
-  ${{ else }}:
-    name: ${{ parameters.agentPool }}
-    demands:
-      - Agent.OS -equals Linux
-
 stages:
   - stage: DeployStaging
     displayName: Deploy staging slot
     condition: eq('${{ parameters.action }}', 'deploy')
+    pool:
+      ${{ if eq(parameters.agentPool, 'Hosted') }}:
+        vmImage: ubuntu-latest
+      ${{ else }}:
+        name: ${{ parameters.agentPool }}
+        demands:
+          - Agent.OS -equals Linux
     jobs:
       - deployment: DeployStaging
         displayName: Deploy staging
@@ -75,6 +74,13 @@ stages:
     displayName: Approve and swap
     dependsOn: DeployStaging
     condition: and(succeeded(), eq('${{ parameters.action }}', 'deploy'))
+    pool:
+      ${{ if eq(parameters.agentPool, 'Hosted') }}:
+        vmImage: ubuntu-latest
+      ${{ else }}:
+        name: ${{ parameters.agentPool }}
+        demands:
+          - Agent.OS -equals Linux
     jobs:
       - deployment: PromoteProduction
         displayName: Swap into production
@@ -124,6 +130,13 @@ stages:
     displayName: Swap back
     dependsOn: []
     condition: eq('${{ parameters.action }}', 'rollback')
+    pool:
+      ${{ if eq(parameters.agentPool, 'Hosted') }}:
+        vmImage: ubuntu-latest
+      ${{ else }}:
+        name: ${{ parameters.agentPool }}
+        demands:
+          - Agent.OS -equals Linux
     jobs:
       - deployment: Rollback
         displayName: Restore previous production

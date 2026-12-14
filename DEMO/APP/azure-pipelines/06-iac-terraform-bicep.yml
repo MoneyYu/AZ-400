@@ -31,17 +31,16 @@ parameters:
       - validate
       - plan
 
-pool:
-  ${{ if eq(parameters.agentPool, 'Hosted') }}:
-    vmImage: ubuntu-latest
-  ${{ else }}:
-    name: ${{ parameters.agentPool }}
-    demands:
-      - Agent.OS -equals Linux
-
 stages:
   - stage: Validate
     displayName: fmt validate bicep build
+    pool:
+      ${{ if eq(parameters.agentPool, 'Hosted') }}:
+        vmImage: ubuntu-latest
+      ${{ else }}:
+        name: ${{ parameters.agentPool }}
+        demands:
+          - Agent.OS -equals Linux
     jobs:
       - job: Validate
         steps:
@@ -69,6 +68,13 @@ stages:
       displayName: plan and what-if
       dependsOn: Validate
       condition: and(succeeded(), ne(variables['Build.Reason'], 'PullRequest'))
+      pool:
+        ${{ if eq(parameters.agentPool, 'Hosted') }}:
+          vmImage: ubuntu-latest
+        ${{ else }}:
+          name: ${{ parameters.agentPool }}
+          demands:
+            - Agent.OS -equals Linux
       jobs:
         - job: Plan
           steps:

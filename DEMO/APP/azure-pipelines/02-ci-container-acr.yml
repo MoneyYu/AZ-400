@@ -25,24 +25,20 @@ parameters:
     type: string
     default: AZ400-SelfHosted-Sandbox
 
-pool:
-  ${{ if eq(parameters.agentPool, 'Hosted') }}:
-    vmImage: ubuntu-latest
-  ${{ else }}:
-    name: ${{ parameters.agentPool }}
-    demands:
-      - Agent.OS -equals Linux
-      - ${{ if eq(parameters.buildMode, 'docker') }}:
-        - DOCKER_DAEMON -equals true
-
-variables:
-  imageRepository: northwind-orderops
-
 stages:
   - stage: Image
     displayName: Build scan push
     jobs:
       - job: Image
+        pool:
+          ${{ if eq(parameters.agentPool, 'Hosted') }}:
+            vmImage: ubuntu-latest
+          ${{ else }}:
+            name: ${{ parameters.agentPool }}
+            demands:
+              - Agent.OS -equals Linux
+              - ${{ if eq(parameters.buildMode, 'docker') }}:
+                - DOCKER_DAEMON -equals true
         steps:
           - task: PowerShell@2
             displayName: Validate image inputs
@@ -197,3 +193,6 @@ stages:
                       Remove-Item -LiteralPath $env:DOCKER_CONFIG -Recurse -Force -ErrorAction SilentlyContinue
                       $env:DOCKER_CONFIG = $originalDockerConfig
                     }
+
+variables:
+  imageRepository: northwind-orderops

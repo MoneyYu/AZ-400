@@ -13,25 +13,24 @@ parameters:
     type: string
     default: AZ400-SelfHosted-Sandbox
 
-pool:
-  ${{ if eq(parameters.agentPool, 'Hosted') }}:
-    vmImage: ubuntu-latest
-  ${{ elseif eq(parameters.targetCarrier, 'WindowsSandbox') }}:
-    name: ${{ parameters.agentPool }}
-    demands:
-      - Agent.OS -equals Windows_NT
-      - OS_CARRIER -equals WindowsSandbox
-  ${{ else }}:
-    name: ${{ parameters.agentPool }}
-    demands:
-      - Agent.OS -equals Linux
-
 stages:
   - stage: AgentDemo
     displayName: Agent carrier demonstration
     jobs:
       - job: InspectCarrier
         displayName: Inspect and test carrier
+        pool:
+          ${{ if eq(parameters.agentPool, 'Hosted') }}:
+            vmImage: ubuntu-latest
+          ${{ elseif eq(parameters.targetCarrier, 'WindowsSandbox') }}:
+            name: ${{ parameters.agentPool }}
+            demands:
+              - Agent.OS -equals Windows_NT
+              - OS_CARRIER -equals WindowsSandbox
+          ${{ else }}:
+            name: ${{ parameters.agentPool }}
+            demands:
+              - Agent.OS -equals Linux
         steps:
           - checkout: self
           - task: PowerShell@2
