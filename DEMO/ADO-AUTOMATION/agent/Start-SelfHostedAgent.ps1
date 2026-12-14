@@ -18,6 +18,10 @@ param(
     [string]$ResourceGroup,
     [string]$AgentImage,
     [string]$AcrName,
+    [string]$AcrPullIdentityId,
+    [string]$RegistryServer,
+    [string]$RegistryUsername,
+    [string]$RegistryPasswordEnvVar,
     [switch]$DryRun
 )
 
@@ -44,6 +48,21 @@ function Format-Command {
     )
 
     (@($Executable) + @($Arguments) | ForEach-Object { Quote-Argument $_ }) -join ' '
+}
+
+function ConvertTo-AciContainerGroupName {
+    param([Parameter(Mandatory)][string]$Name)
+
+    $normalized = $Name.ToLowerInvariant()
+    $normalized = [regex]::Replace($normalized, '[^a-z0-9-]+', '-')
+    $normalized = [regex]::Replace($normalized, '-+', '-').Trim('-')
+    if ($normalized.Length -gt 63) {
+        $normalized = $normalized.Substring(0, 63).TrimEnd('-')
+    }
+    if ($normalized -notmatch '^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$') {
+        throw "AgentName '$Name' cannot be normalized to a valid ACI container group name."
+    }
+    $normalized
 }
 
 function New-AgentEnvironmentFile {
@@ -85,9 +104,12 @@ if ($Carrier -eq 'ACI' -and (
     throw '-Carrier ACI requires both -ResourceGroup and -AgentImage.'
 }
 
-$pat = [Environment]::GetEnvironmentVariable($PatEnvVar, 'Process')
-if ([string]::IsNullOrWhiteSpace($pat)) {
-    throw "Environment variable '$PatEnvVar' must contain an Agent Pools PAT."
+$pat = $null
+if ($Carrier -ne 'WindowsSandbox') {
+    $pat = [Environment]::GetEnvironmentVariable($PatEnvVar, 'Process')
+    if ([string]::IsNullOrWhiteSpace($pat)) {
+        throw "Environment variable '$PatEnvVar' must contain an Agent Pools PAT."
+    }
 }
 
 $commands = [Collections.Generic.List[string]]::new()
@@ -124,8 +146,8 @@ switch ($Carrier) {
         }
 
         $id = [guid]::NewGuid().ToString('N')
-        $envFile = Join-Path ([IO.Path]::GetTempPath()) "az400-agent-$id.env"
-        $cidFile = Join-Path ([IO.Path]::GetTempPath()) "az400-agent-$id.cid"
+        $envFile = Join-Path $agentDir ".az400-agent-$id.env"
+        $cidFile = Join-Path $agentDir ".az400-agent-$id.cid"
         try {
             New-AgentEnvironmentFile -Path $envFile -Pat $pat
             try {
@@ -177,7 +199,7 @@ switch ($Carrier) {
             }
         }
 
-        $envFile = Join-Path ([IO.Path]::GetTempPath()) "az400-agent-$([guid]::NewGuid().ToString('N')).env"
+        $envFile = Join-Path $agentDir ".az400-agent-$([guid]::NewGuid().ToString('N')).env"
         try {
             New-AgentEnvironmentFile -Path $envFile -Pat $pat
             $runArguments = @(
@@ -205,8 +227,21 @@ switch ($Carrier) {
     }
 
     'ACI' {
+        $AgentName = ConvertTo-AciContainerGroupName $AgentName
         $buildImage = $AgentImage
         $resolvedImage = $AgentImage
+        $registryParameterCount = @(
+            $RegistryServer,
+            $RegistryUsername,
+            $RegistryPasswordEnvVar
+        | Where-Object { -not [string]::IsNullOrWhiteSpace($_) }).Count
+        if ($registryParameterCount -gt 0 -and $registryParameterCount -lt 3) {
+            throw '-RegistryServer, -RegistryUsername, and -RegistryPasswordEnvVar must be supplied together.'
+        }
+        if (-not [string]::IsNullOrWhiteSpace($AcrPullIdentityId) -and
+            $registryParameterCount -gt 0) {
+            throw '-AcrPullIdentityId and registry username/password credentials are mutually exclusive.'
+        }
         if ($AcrName) {
             $slash = $AgentImage.IndexOf('/')
             if ($slash -ge 0) {
@@ -220,13 +255,22 @@ switch ($Carrier) {
                 )))
             }
         }
+
+        $targetsPrivateAcr = $resolvedImage -match '^[^/]+\.azurecr\.io(?:/|$)'
+        $hasPullIdentity = -not [string]::IsNullOrWhiteSpace($AcrPullIdentityId)
+        $hasRegistryCredentials = $registryParameterCount -eq 3
+        $aciSpecPlan = '<temporary-aci-spec-file>'
+        if ($targetsPrivateAcr -and -not $hasPullIdentity -and -not $hasRegistryCredentials) {
+            if (-not $DryRun) {
+                throw "Private ACR image '$resolvedImage' requires -AcrPullIdentityId or -RegistryServer, -RegistryUsername, and -RegistryPasswordEnvVar."
+            }
+            $aciSpecPlan = '<temporary-aci-spec-file; ACR pull auth required: -AcrPullIdentityId or -RegistryServer/-RegistryUsername/-RegistryPasswordEnvVar>'
+        }
         [void]$commands.Add((Format-Command 'az' @(
             'container', 'create',
             '--resource-group', $ResourceGroup,
-            '--name', $AgentName,
-            '--image', $resolvedImage,
-            '--secure-environment-variables', 'AZP_TOKEN=<redacted>',
-            '--tags', 'SecurityControl=Ignore'
+            '--file', $aciSpecPlan,
+            '--output', 'json'
         )))
 
         if ($DryRun) {
@@ -247,26 +291,105 @@ switch ($Carrier) {
             $resolvedImage = "$loginServer/$buildImage"
         }
 
-        $aciArguments = @(
-            'container', 'create',
-            '--resource-group', $ResourceGroup,
-            '--name', $AgentName,
-            '--image', $resolvedImage,
-            '--os-type', 'Linux',
-            '--restart-policy', 'Never',
-            '--environment-variables',
-            "AZP_URL=$Organization",
-            "AZP_POOL=$Pool",
-            "AZP_AGENT_NAME=$AgentName",
-            'OS_CARRIER=ACI',
-            '--secure-environment-variables',
-            "AZP_TOKEN=$pat",
-            '--tags', 'SecurityControl=Ignore',
-            '--output', 'json'
+        $locationOutput = @(
+            & $az group show --name $ResourceGroup --query location --output tsv 2>&1
         )
-        $aciOutput = @(& $az @aciArguments 2>&1)
         if ($LASTEXITCODE -ne 0) {
-            throw "ACI container group creation failed with exit code $LASTEXITCODE."
+            throw "Could not resolve the Azure location for resource group '$ResourceGroup'."
+        }
+        $aciLocation = ([string]($locationOutput | Select-Object -Last 1)).Trim()
+        if ([string]::IsNullOrWhiteSpace($aciLocation)) {
+            throw "Resource group '$ResourceGroup' did not report an Azure location."
+        }
+
+        $aciProperties = [ordered]@{
+            osType = 'Linux'
+            restartPolicy = 'Never'
+            containers = @(
+                [ordered]@{
+                    name = $AgentName
+                    properties = [ordered]@{
+                        image = $resolvedImage
+                        environmentVariables = @(
+                            [ordered]@{ name = 'AZP_URL'; value = $Organization }
+                            [ordered]@{ name = 'AZP_POOL'; value = $Pool }
+                            [ordered]@{ name = 'AZP_AGENT_NAME'; value = $AgentName }
+                            [ordered]@{ name = 'OS_CARRIER'; value = 'ACI' }
+                            [ordered]@{ name = 'AZP_TOKEN'; secureValue = $pat }
+                        )
+                        resources = [ordered]@{
+                            requests = [ordered]@{
+                                cpu = 1
+                                memoryInGB = 1.5
+                            }
+                        }
+                    }
+                }
+            )
+        }
+
+        $aciSpec = [ordered]@{
+            name = $AgentName
+            type = 'Microsoft.ContainerInstance/containerGroups'
+            apiVersion = '2023-05-01'
+            location = $aciLocation
+            tags = [ordered]@{ SecurityControl = 'Ignore' }
+            properties = $aciProperties
+        }
+        $registryPassword = $null
+        if ($hasPullIdentity) {
+            $registryHost = ($resolvedImage -split '/', 2)[0]
+            $userAssignedIdentities = [ordered]@{}
+            $userAssignedIdentities[$AcrPullIdentityId] = [ordered]@{}
+            $aciSpec['identity'] = [ordered]@{
+                type = 'UserAssigned'
+                userAssignedIdentities = $userAssignedIdentities
+            }
+            $aciProperties['imageRegistryCredentials'] = @(
+                [ordered]@{
+                    server = $registryHost
+                    identity = $AcrPullIdentityId
+                }
+            )
+        }
+        elseif ($hasRegistryCredentials) {
+            $registryPassword = [Environment]::GetEnvironmentVariable(
+                $RegistryPasswordEnvVar,
+                'Process'
+            )
+            if ([string]::IsNullOrWhiteSpace($registryPassword)) {
+                throw "Environment variable '$RegistryPasswordEnvVar' must contain the registry password."
+            }
+            $aciProperties['imageRegistryCredentials'] = @(
+                [ordered]@{
+                    server = $RegistryServer
+                    username = $RegistryUsername
+                    password = $registryPassword
+                }
+            )
+        }
+
+        $aciSpecFile = Join-Path $agentDir ".az400-aci-$([guid]::NewGuid().ToString('N')).json"
+        try {
+            [IO.File]::WriteAllText(
+                $aciSpecFile,
+                ($aciSpec | ConvertTo-Json -Depth 12),
+                [Text.UTF8Encoding]::new($false)
+            )
+            $aciOutput = @(
+                & $az container create `
+                    --resource-group $ResourceGroup `
+                    --file $aciSpecFile `
+                    --output json 2>&1
+            )
+            $aciExitCode = $LASTEXITCODE
+        }
+        finally {
+            Remove-Item -LiteralPath $aciSpecFile -Force -ErrorAction SilentlyContinue
+            $registryPassword = $null
+        }
+        if ($aciExitCode -ne 0) {
+            throw "ACI container group creation failed with exit code $aciExitCode."
         }
         $group = ($aciOutput -join [Environment]::NewLine | ConvertFrom-Json)
         return New-StartResult -ContainerId $group.id -Commands $commands.ToArray()
@@ -285,11 +408,13 @@ switch ($Carrier) {
             throw "Windows Sandbox template was not found at '$sandboxTemplate'."
         }
 
-        $sandboxConfig = Join-Path ([IO.Path]::GetTempPath()) "az400-agent-$([guid]::NewGuid().ToString('N')).wsb"
+        $sandboxConfig = Join-Path $agentDir ".az400-agent-$([guid]::NewGuid().ToString('N')).wsb"
         $escapedHostFolder = [Security.SecurityElement]::Escape($sandboxDir)
-        $content = (Get-Content -LiteralPath $sandboxTemplate -Raw).Replace(
-            '{{HOST_FOLDER}}', $escapedHostFolder
-        )
+        $content = Get-Content -LiteralPath $sandboxTemplate -Raw
+        $content = $content.Replace('{{HOST_FOLDER}}', $escapedHostFolder)
+        $content = $content.Replace('{{ORGANIZATION}}', [Security.SecurityElement]::Escape($Organization))
+        $content = $content.Replace('{{POOL}}', [Security.SecurityElement]::Escape($Pool))
+        $content = $content.Replace('{{AGENT_NAME}}', [Security.SecurityElement]::Escape($AgentName))
         try {
             [IO.File]::WriteAllText($sandboxConfig, $content, [Text.UTF8Encoding]::new($false))
             $process = Start-Process -FilePath $windowsSandbox -ArgumentList @($sandboxConfig) -PassThru

@@ -50,6 +50,7 @@ Describe 'Self-hosted agent image manifest' {
             'kubectl',
             'kustomize',
             'trivy',
+            'docker.io',
             'git',
             'curl',
             'jq',
@@ -73,7 +74,7 @@ Describe 'Linux agent startup contract' {
 
         $privateIndex = $script.IndexOf('unset -v TOKEN')
         $tokenIndex = $script.IndexOf('TOKEN=')
-        $ignoreIndex = $script.IndexOf('export VSO_AGENT_IGNORE="AZP_TOKEN,AZP_TOKEN_FILE"')
+        $ignoreIndex = $script.IndexOf('export VSO_AGENT_IGNORE="AZP_TOKEN,AZP_TOKEN_FILE,VSTS_AGENT_INPUT_TOKEN"')
         $unsetIndex = $script.IndexOf('unset AZP_TOKEN')
         $configIndex = $script.IndexOf('./config.sh --unattended')
         ($privateIndex -ge 0) | Should Be $true
@@ -81,15 +82,17 @@ Describe 'Linux agent startup contract' {
         ($ignoreIndex -gt $tokenIndex) | Should Be $true
         ($unsetIndex -gt $ignoreIndex) | Should Be $true
         ($configIndex -gt $unsetIndex) | Should Be $true
+        @([regex]::Matches($script, 'VSTS_AGENT_INPUT_TOKEN="\$TOKEN"\s+\./config\.sh')).Count | Should Be 2
+        $script | Should Not Match '\./config\.sh[^\r\n]*--token'
     }
 
     It 'exports sandbox capabilities conditionally and unregisters on exit' {
         $script = Read-AgentFile (Join-Path $agentDir 'start.sh')
         $script | Should Match 'export AZ400_SANDBOX=true'
         $script | Should Match 'export OS_CARRIER='
-        $script | Should Match '(?s)if .*?/var/run/docker\.sock.*?export DOCKER_DAEMON=true'
+        $script | Should Match '(?s)if .*?command -v docker.*?/var/run/docker\.sock.*?export DOCKER_DAEMON=true'
         $script | Should Match 'trap cleanup EXIT INT TERM'
-        $script | Should Match './config\.sh remove --unattended --auth pat --token "\$TOKEN"'
+        $script | Should Match 'VSTS_AGENT_INPUT_TOKEN="\$TOKEN" \./config\.sh remove --unattended --auth pat'
         $script | Should Match './run\.sh &'
         $script | Should Match 'wait "\$RUN_PID"'
         $script | Should Not Match '(?im)^\s*(echo|printf).*?(AZP_TOKEN|\$TOKEN)'
@@ -131,29 +134,110 @@ Describe 'Self-hosted agent start dry runs' {
         } | Should Throw 'ResourceGroup'
     }
 
-    It 'plans an ACI container group with the sandbox tag' {
+    It 'plans an ACI container group through a secret-bearing temp spec' {
         $result = @(Invoke-WithAgentPat {
             & $startScript -Carrier ACI -Organization 'https://dev.azure.com/example' `
                 -ResourceGroup 'az400-agents' -AgentImage 'example.azurecr.io/az400-agent:latest' `
-                -AcrName 'example' -DryRun
+                -AgentName 'AZ400_Agent.UPPER' -AcrName 'example' -DryRun
         })
         $result.Count | Should Be 1
         $result[0].Carrier | Should Be 'ACI'
+        $result[0].ContainerName | Should Be 'az400-agent-upper'
+        $result[0].AgentName | Should Be 'az400-agent-upper'
         $commands = $result[0].Commands -join ' '
         $commands | Should Match 'az acr build'
         $commands | Should Match 'az container create'
-        $commands | Should Match 'SecurityControl=Ignore'
+        $commands | Should Match '--file'
+        $commands | Should Not Match '--secure-environment-variables'
+        $commands | Should Not Match 'AZP_TOKEN='
         ($result | ConvertTo-Json -Compress -Depth 5) | Should Not Match ([regex]::Escape($testPat))
+
+        $source = Read-AgentFile $startScript
+        $aciStart = $source.IndexOf("    'ACI' {")
+        $windowsStart = $source.IndexOf("    'WindowsSandbox' {", $aciStart)
+        $aciSource = $source.Substring($aciStart, $windowsStart - $aciStart)
+        $source | Should Match 'secureValue'
+        $source | Should Match 'SecurityControl.*Ignore'
+        $source | Should Match 'Remove-Item -LiteralPath \$aciSpecFile'
+        $source | Should Not Match '--secure-environment-variables'
+        $aciSource | Should Not Match 'AZP_TOKEN=\$pat'
+    }
+
+    It 'requires private ACR pull auth before a real ACI create' {
+        {
+            Invoke-WithAgentPat {
+                & $startScript -Carrier ACI -Organization 'https://dev.azure.com/example' `
+                    -ResourceGroup 'az400-agents' -AgentImage 'example.azurecr.io/az400-agent:latest' `
+                    -SkipBuild
+            }
+        } | Should Throw 'AcrPullIdentityId'
+    }
+
+    It 'supports ACR identity and registry credential dry-run plans without leaking credentials' {
+        $identity = '/subscriptions/000/resourceGroups/rg/providers/Microsoft.ManagedIdentity/userAssignedIdentities/az400'
+        $identityResult = @(Invoke-WithAgentPat {
+            & $startScript -Carrier ACI -Organization 'https://dev.azure.com/example' `
+                -ResourceGroup 'az400-agents' -AgentImage 'example.azurecr.io/az400-agent:latest' `
+                -AcrPullIdentityId $identity -SkipBuild -DryRun
+        })
+        ($identityResult[0].Commands -join ' ') | Should Not Match 'ACR-pull-auth-required'
+
+        $registryPassword = 'az400-registry-unit-test-secret'
+        $previousPassword = [Environment]::GetEnvironmentVariable('AZ400_TEST_REGISTRY_PASSWORD', 'Process')
+        try {
+            $env:AZ400_TEST_REGISTRY_PASSWORD = $registryPassword
+            $credentialResult = @(Invoke-WithAgentPat {
+                & $startScript -Carrier ACI -Organization 'https://dev.azure.com/example' `
+                    -ResourceGroup 'az400-agents' -AgentImage 'example.azurecr.io/az400-agent:latest' `
+                    -RegistryServer 'example.azurecr.io' `
+                    -RegistryUsername 'az400-registry' `
+                    -RegistryPasswordEnvVar 'AZ400_TEST_REGISTRY_PASSWORD' `
+                    -SkipBuild -DryRun
+            })
+            $json = $credentialResult | ConvertTo-Json -Compress -Depth 5
+            $json | Should Not Match ([regex]::Escape($registryPassword))
+            ($credentialResult[0].Commands -join ' ') | Should Not Match 'ACR-pull-auth-required'
+        }
+        finally {
+            if ($null -eq $previousPassword) {
+                Remove-Item Env:\AZ400_TEST_REGISTRY_PASSWORD -ErrorAction SilentlyContinue
+            }
+            else {
+                $env:AZ400_TEST_REGISTRY_PASSWORD = $previousPassword
+            }
+        }
+
+        $source = Read-AgentFile $startScript
+        $source | Should Match 'imageRegistryCredentials'
+        $source | Should Match 'AcrPullIdentityId'
+        $source | Should Match 'RegistryPasswordEnvVar'
     }
 
     It 'plans Windows Sandbox without a real launch' {
-        $result = @(Invoke-WithAgentPat {
-            & $startScript -Carrier WindowsSandbox -Organization 'https://dev.azure.com/example' -DryRun
-        })
+        $previousPat = [Environment]::GetEnvironmentVariable('AZP_TOKEN', 'Process')
+        try {
+            Remove-Item Env:\AZP_TOKEN -ErrorAction SilentlyContinue
+            $result = @(
+                & $startScript -Carrier WindowsSandbox `
+                    -Organization 'https://dev.azure.com/example' `
+                    -Pool 'AZ400 Sandbox' `
+                    -AgentName 'az400 guest agent' `
+                    -DryRun
+            )
+        }
+        finally {
+            if ($null -ne $previousPat) {
+                $env:AZP_TOKEN = $previousPat
+            }
+        }
         $result.Count | Should Be 1
         $result[0].Carrier | Should Be 'WindowsSandbox'
         ($result[0].Commands -join ' ') | Should Match 'WindowsSandbox\.exe'
         ($result | ConvertTo-Json -Compress -Depth 5) | Should Not Match ([regex]::Escape($testPat))
+        $source = Read-AgentFile $startScript
+        $source | Should Match "\.Replace\('\{\{ORGANIZATION\}\}'"
+        $source | Should Match "\.Replace\('\{\{POOL\}\}'"
+        $source | Should Match "\.Replace\('\{\{AGENT_NAME\}\}'"
     }
 }
 
@@ -179,10 +263,14 @@ Describe 'Windows Sandbox registration contract' {
         $script = Read-AgentFile (Join-Path $agentDir 'windows-sandbox\Register-WindowsSandboxAgent.ps1')
         $script | Should Match 'pwsh\.exe'
         $script | Should Match "-Channel '10\.0'"
-        $script | Should Match '\$env:VSO_AGENT_IGNORE = .AZP_TOKEN,AZP_TOKEN_FILE.'
+        $script | Should Match '\$env:VSO_AGENT_IGNORE = .AZP_TOKEN,AZP_TOKEN_FILE,VSTS_AGENT_INPUT_TOKEN.'
         $script | Should Match '\$env:AZ400_SANDBOX = .true.'
         $script | Should Match '\$env:OS_CARRIER = .WindowsSandbox.'
         $script | Should Match '\.\\config\.cmd remove'
+        @([regex]::Matches($script, '\$env:VSTS_AGENT_INPUT_TOKEN\s*=\s*\$TOKEN')).Count | Should BeGreaterThan 0
+        $script | Should Match 'Remove-Item Env:\\VSTS_AGENT_INPUT_TOKEN'
+        $script | Should Not Match '(?im)\.\\config\.cmd[^\r\n]*--token'
+        $script | Should Not Match '(?im)& .*?config\.cmd[^\r\n]*--token'
         $script | Should Match '\.\\run\.cmd'
         $script | Should Not Match '(?im)& \$dotnetInstall[^\r\n]*\r?\n\s*if \(\$LASTEXITCODE'
         $script | Should Not Match '(?im)^\s*(Write-Host|Write-Output|Write-Verbose).*?\$TOKEN'
@@ -193,5 +281,8 @@ Describe 'Windows Sandbox registration contract' {
         $template | Should Match '<HostFolder>\{\{HOST_FOLDER\}\}</HostFolder>'
         $template | Should Match '<SandboxFolder>C:\\az400-agent</SandboxFolder>'
         $template | Should Match 'powershell\.exe -ExecutionPolicy Bypass -File C:\\az400-agent\\Register-WindowsSandboxAgent\.ps1'
+        $template | Should Match '-Organization &quot;\{\{ORGANIZATION\}\}&quot;'
+        $template | Should Match '-Pool &quot;\{\{POOL\}\}&quot;'
+        $template | Should Match '-AgentName &quot;\{\{AGENT_NAME\}\}&quot;'
     }
 }

@@ -9,6 +9,6 @@
     </MappedFolder>
   </MappedFolders>
   <LogonCommand>
-    <Command>powershell.exe -ExecutionPolicy Bypass -File C:\az400-agent\Register-WindowsSandboxAgent.ps1</Command>
+    <Command>powershell.exe -ExecutionPolicy Bypass -File C:\az400-agent\Register-WindowsSandboxAgent.ps1 -Organization &quot;{{ORGANIZATION}}&quot; -Pool &quot;{{POOL}}&quot; -AgentName &quot;{{AGENT_NAME}}&quot;</Command>
   </LogonCommand>
 </Configuration>

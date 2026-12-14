@@ -91,7 +91,7 @@ if (-not (Test-Path -LiteralPath (Join-Path $agentDir 'config.cmd'))) {
 
 $env:AZ400_SANDBOX = 'true'
 $env:OS_CARRIER = 'WindowsSandbox'
-$env:VSO_AGENT_IGNORE = 'AZP_TOKEN,AZP_TOKEN_FILE'
+$env:VSO_AGENT_IGNORE = 'AZP_TOKEN,AZP_TOKEN_FILE,VSTS_AGENT_INPUT_TOKEN'
 Remove-Item Env:\AZP_TOKEN -ErrorAction SilentlyContinue
 Remove-Item Env:\AZP_TOKEN_FILE -ErrorAction SilentlyContinue
 if ($PatEnvVar -ne 'AZP_TOKEN' -and $PatEnvVar -ne 'AZP_TOKEN_FILE') {
@@ -101,16 +101,22 @@ if ($PatEnvVar -ne 'AZP_TOKEN' -and $PatEnvVar -ne 'AZP_TOKEN_FILE') {
 Push-Location $agentDir
 $configured = $false
 try {
-    & .\config.cmd --unattended `
-        --url $Organization `
-        --auth pat `
-        --token $TOKEN `
-        --pool $Pool `
-        --agent $AgentName `
-        --replace `
-        --work _work
-    if ($LASTEXITCODE -ne 0) {
-        throw "Azure Pipelines agent registration failed with exit code $LASTEXITCODE."
+    $env:VSTS_AGENT_INPUT_TOKEN = $TOKEN
+    try {
+        & .\config.cmd --unattended `
+            --url $Organization `
+            --auth pat `
+            --pool $Pool `
+            --agent $AgentName `
+            --replace `
+            --work _work
+        $configurationExitCode = $LASTEXITCODE
+    }
+    finally {
+        Remove-Item Env:\VSTS_AGENT_INPUT_TOKEN -ErrorAction SilentlyContinue
+    }
+    if ($configurationExitCode -ne 0) {
+        throw "Azure Pipelines agent registration failed with exit code $configurationExitCode."
     }
     $configured = $true
     & .\run.cmd
@@ -120,7 +126,13 @@ try {
 }
 finally {
     if ($configured) {
-        & .\config.cmd remove --unattended --auth pat --token $TOKEN 2>$null
+        $env:VSTS_AGENT_INPUT_TOKEN = $TOKEN
+        try {
+            & .\config.cmd remove --unattended --auth pat 2>$null
+        }
+        finally {
+            Remove-Item Env:\VSTS_AGENT_INPUT_TOKEN -ErrorAction SilentlyContinue
+        }
     }
     $TOKEN = $null
     Pop-Location
