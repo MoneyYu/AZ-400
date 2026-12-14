@@ -8,8 +8,10 @@ This repository is the AZ-400 course reference and a self-contained, end-to-end 
   `AZ-400.md` is a preserved historical snapshot and must not become the current course page.
 - `LAB.md` contains the current `mslearn-devops` instruction index plus historical links and
   troubleshooting.
-- `docs\demo-environment.md` is the primary English trainer demo runbook;
-  `docs\demo-environment.zh-TW.md` is its Traditional Chinese translation.
+- `docs\demo-environment.md` is the primary English Northwind OrderOps operational runbook;
+  `docs\demo-environment.zh-TW.md` is its Traditional Chinese translation. The dual-track
+  classroom sequence lives in `docs\e2e-demo-walkthrough.md` and
+  `docs\e2e-demo-walkthrough.zh-TW.md`.
 - `docs\teaching-guide.md` is the trainer-only course-preparation guide. It must not contain
   private tenant, subscription, credential, or internal courseware details.
 - `DEMO\APP\` is the active Northwind OrderOps demo:
@@ -19,6 +21,19 @@ This repository is the AZ-400 course reference and a self-contained, end-to-end 
     inspection images;
   - `workflows-github\` and `azure-pipelines\` are parallel GitHub/Azure DevOps examples;
   - `scripts\Export-ClassDemoRepo.ps1` exports this material into a clean independent class repo.
+- `DEMO\ESHOP\` is Track B, the Contoso eShop .NET 10 Clean Architecture demo:
+  - `Contoso.eShop.sln` is the solution entry point;
+  - `infra\bicep\main.bicep` defines its Azure infrastructure;
+  - `scripts\Build-DeployPackage.ps1` and `scripts\Export-EShopDemoRepo.ps1` build the classroom
+    deployment package and export a clean independent class repo.
+- `DEMO\ADO-AUTOMATION\` is the shared, automated Azure DevOps classroom-provisioning engine:
+  - `00-Generate-DemoDatasets.ps1` creates the fictional seed data;
+  - `Initialize-Az400Demo.ps1`, `01-Setup-ProjectAndBoards.ps1`, `02-Seed-WorkItems.ps1`,
+    `03-Setup-ReposAndPRs.ps1`, `04-Setup-PipelinesAndEnvs.ps1`, `05-Verify-AzDoDemo.ps1`, and
+    `Reset-Az400Demo.ps1` provision, verify, and reset the project;
+  - `lib\AzDoCli.ps1` centralizes the Azure DevOps CLI wrapper, while `agent\` contains the
+    WSLC-first self-hosted sandbox agent kit;
+  - `tests\` contains the lean Pester 3.4 dataset, core, delivery, and agent suites.
 - `TERRAFORM\` is the active AZ-104-style backup stack. `MAIN.tf` defines provider inputs, shared
   locals, the resource group, and `local.default_tags`. Every taggable Azure resource must use
   `local.default_tags`, including `SecurityControl = "Ignore"`.
@@ -50,10 +65,29 @@ Build the classroom deployment ZIP through the shared script:
 .\DEMO\APP\scripts\Build-DeployPackage.ps1 -Version 1.0.0
 ```
 
+### Contoso eShop
+
+```powershell
+dotnet restore .\DEMO\ESHOP\Contoso.eShop.sln --source <approved-nuget-source>
+dotnet build .\DEMO\ESHOP\Contoso.eShop.sln -c Release --no-restore
+dotnet test .\DEMO\ESHOP\Contoso.eShop.sln -c Release --no-build
+.\DEMO\ESHOP\scripts\Build-DeployPackage.ps1 -Version 1.0.0
+az bicep build --file .\DEMO\ESHOP\infra\bicep\main.bicep --stdout | Out-Null
+```
+
+### PowerShell contract and automation tests
+
+```powershell
+Invoke-Pester -Script .\DEMO\ADO-AUTOMATION\tests\*.Tests.ps1 -EnableExit
+Invoke-Pester -Script .\DEMO\APP\tests\PipelineContract.Tests.ps1 -EnableExit
+Invoke-Pester -Script .\DEMO\ESHOP\tests\PipelineContract.Tests.ps1 -EnableExit
+```
+
 Validate PowerShell scripts without executing Azure operations:
 
 ```powershell
-Get-ChildItem .\DEMO\APP\scripts, .\TERRAFORM\scripts -Filter *.ps1 |
+Get-ChildItem .\DEMO\APP\scripts, .\DEMO\ESHOP\scripts, .\DEMO\ADO-AUTOMATION, .\TERRAFORM\scripts `
+  -Recurse -Filter *.ps1 |
   ForEach-Object {
     $errors = $null
     [System.Management.Automation.Language.Parser]::ParseFile(

@@ -6,6 +6,13 @@ tags: AZ-400, 講師, Demo
 
 > **講師專用。** 本文為英文主版的繁體中文翻譯。
 > [English](demo-environment.md)
+>
+> **雙軌課堂指南：** Track A Northwind OrderOps 與
+> [Track B Contoso eShop](../DEMO/ESHOP/) 的完整教學流程請使用
+> [端到端 Demo 操作手冊](e2e-demo-walkthrough.md)
+> （[Traditional Chinese](e2e-demo-walkthrough.zh-TW.md)）。其中以
+> [`DEMO\ADO-AUTOMATION\`](../DEMO/ADO-AUTOMATION/) 自動建立 300 筆 Azure DevOps 工作項目，
+> 並提供以 `wslc` 為主的 Self-hosted Sandbox Agent 套件；本文件仍是 Track A 的操作手冊。
 
 ## 目的
 
@@ -24,11 +31,17 @@ Northwind OrderOps 是目前 AZ-400 使用的端到端示範應用程式。它�
 整套 Demo 為自包含設計，可用 `DEMO\APP\scripts\Export-ClassDemoRepo.ps1` 匯出成乾淨的班級
 repository。
 
-路徑慣例：本手冊的範例從 `MoneyYu/AZ-400` 根目錄開始。若使用已匯出的班級 repository，
+路徑慣例：本手冊的範例從課程 `AZ-400` repository 根目錄開始。若使用已匯出的班級 repository，
 請將 `DEMO\APP\` 改成 `.\`（例如使用 `.\scripts\Generate-DemoData.ps1`），並繼續使用班級
 repository 根目錄的 `TERRAFORM\`。
 
 ## Demo 架構
+
+若要從 Azure DevOps Boards一路展示到 Repos、PR、CI、套件、CD 與持續回饋，請參考
+[雙軌端到端操作手冊](e2e-demo-walkthrough.zh-TW.md)。其中
+[`DEMO\ADO-AUTOMATION\`](../DEMO/ADO-AUTOMATION/) 會建立 300 筆課堂 Backlog 與以 `wslc` 為主的
+Self-hosted Sandbox Agent 環境，而 [`DEMO\ESHOP\`](../DEMO/ESHOP/) 提供 Track B 的 Contoso eShop
+應用程式。
 
 ```mermaid
 flowchart LR
@@ -57,7 +70,7 @@ flowchart LR
     ALERT --> P
 ```
 
-## 為什麼從 `MoneyYu/SimpleWeb` 改為 Northwind OrderOps
+## 為什麼從 `SimpleWeb` 改為 Northwind OrderOps
 
 | Demo 需求 | `SimpleWeb` 限制 | Northwind OrderOps 改善 |
 | --- | --- | --- |
@@ -67,7 +80,7 @@ flowchart LR
 | Observability | 設定鍵不一致 | OpenTelemetry、Application Map、Live Metrics、KQL 與 Alert |
 | 套件管理 | 沒有共用套件專案 | `Northwind.Pricing` 發布至 GitHub Packages 與 Azure Artifacts |
 | Release patterns | 寫死端點且範例分散 | 單一 artifact 流程涵蓋 slots、swap、canary、smoke test、rollback |
-| IaC 可靠性 | 舊 provider 與 `timestamp()` 命名漂移 | 比照 `MoneyYu/AZ-104/TERRAFORM` 的 `azurerm ~> 4.0` stack |
+| IaC 可靠性 | 舊 provider 與 `timestamp()` 命名漂移 | 比照 AZ-104 參考 `TERRAFORM\` 的 `azurerm ~> 4.0` stack |
 | 工作追蹤 | 沒有 seed backlog | GitHub Projects V2 與 Azure Boards seed scripts |
 | 零停機驗證 | 長時間腳本打個人網址 | 參數化 traffic script 顯示 slot/version/SHA/error rate |
 | Repository 清晰度 | 歷史與現行 Demo 混在一起 | 舊內容保留於根目錄 `legacy\`，現行 Demo 位於 `DEMO\APP\` |
@@ -89,7 +102,7 @@ flowchart LR
 ## 建立備援環境
 
 以 `TERRAFORM\` 作為講師的備援環境。其結構沿用
-`MoneyYu/AZ-104/TERRAFORM` 的熟悉模式。
+AZ-104 參考 `TERRAFORM\` 的熟悉模式。
 
 ```powershell
 az login

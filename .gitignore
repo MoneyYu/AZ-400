@@ -350,6 +350,8 @@ tfplan*
 
 # Northwind OrderOps local output and demo-only configuration
 /DEMO/APP/dist/
+/DEMO/ESHOP/dist/
+work-item-map.json
 App_Data/
 .env
 .env.*
