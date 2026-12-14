@@ -48,16 +48,15 @@ parameters:
     type: string
     default: AZ400-SelfHosted-Sandbox
 
-pool:
-  ${{ if eq(parameters.agentPool, 'Hosted') }}:
-    vmImage: ubuntu-latest
-  ${{ else }}:
-    name: ${{ parameters.agentPool }}
-    demands:
-      - Agent.OS -equals Linux
-
 stages:
   - stage: Deploy
+    pool:
+      ${{ if eq(parameters.agentPool, 'Hosted') }}:
+        vmImage: ubuntu-latest
+      ${{ else }}:
+        name: ${{ parameters.agentPool }}
+        demands:
+          - Agent.OS -equals Linux
     displayName: AKS deploy or rollback
     jobs:
       - deployment: DeployAks

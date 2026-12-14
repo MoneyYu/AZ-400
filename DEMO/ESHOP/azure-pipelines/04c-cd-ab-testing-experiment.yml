@@ -20,16 +20,15 @@ parameters:
     type: string
     default: AZ400-SelfHosted-Sandbox
 
-pool:
-  ${{ if eq(parameters.agentPool, 'Hosted') }}:
-    vmImage: ubuntu-latest
-  ${{ else }}:
-    name: ${{ parameters.agentPool }}
-    demands:
-      - Agent.OS -equals Linux
-
 stages:
   - stage: Experiment
+    pool:
+      ${{ if eq(parameters.agentPool, 'Hosted') }}:
+        vmImage: ubuntu-latest
+      ${{ else }}:
+        name: ${{ parameters.agentPool }}
+        demands:
+          - Agent.OS -equals Linux
     displayName: Observe the measured checkout experiment
     jobs:
       - job: GenerateSessions

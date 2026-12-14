@@ -21,19 +21,18 @@ parameters:
     type: string
     default: auto
 
-pool:
-  ${{ if eq(parameters.agentPool, 'Hosted') }}:
-    vmImage: ubuntu-latest
-  ${{ else }}:
-    name: ${{ parameters.agentPool }}
-    demands:
-      - Agent.OS -equals Linux
-
 variables:
   buildConfiguration: Release
 
 stages:
   - stage: Build
+    pool:
+      ${{ if eq(parameters.agentPool, 'Hosted') }}:
+        vmImage: ubuntu-latest
+      ${{ else }}:
+        name: ${{ parameters.agentPool }}
+        demands:
+          - Agent.OS -equals Linux
     displayName: Build test package
     jobs:
       - job: Build

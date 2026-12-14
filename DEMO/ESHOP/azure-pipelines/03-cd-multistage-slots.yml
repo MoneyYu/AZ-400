@@ -34,16 +34,15 @@ resources:
       source: 01-ci-build-test
       trigger: none
 
-pool:
-  ${{ if eq(parameters.agentPool, 'Hosted') }}:
-    vmImage: ubuntu-latest
-  ${{ else }}:
-    name: ${{ parameters.agentPool }}
-    demands:
-      - Agent.OS -equals Linux
-
 stages:
   - stage: DeployStaging
+    pool:
+      ${{ if eq(parameters.agentPool, 'Hosted') }}:
+        vmImage: ubuntu-latest
+      ${{ else }}:
+        name: ${{ parameters.agentPool }}
+        demands:
+          - Agent.OS -equals Linux
     displayName: Deploy staging slot
     condition: eq('${{ parameters.action }}', 'deploy')
     jobs:
@@ -72,6 +71,13 @@ stages:
                     strictIdentity: true
 
   - stage: PromoteProduction
+    pool:
+      ${{ if eq(parameters.agentPool, 'Hosted') }}:
+        vmImage: ubuntu-latest
+      ${{ else }}:
+        name: ${{ parameters.agentPool }}
+        demands:
+          - Agent.OS -equals Linux
     displayName: Approve and swap
     dependsOn: DeployStaging
     condition: and(succeeded(), eq('${{ parameters.action }}', 'deploy'))
@@ -121,6 +127,13 @@ stages:
                     strictIdentity: true
 
   - stage: Rollback
+    pool:
+      ${{ if eq(parameters.agentPool, 'Hosted') }}:
+        vmImage: ubuntu-latest
+      ${{ else }}:
+        name: ${{ parameters.agentPool }}
+        demands:
+          - Agent.OS -equals Linux
     displayName: Swap back
     dependsOn: []
     condition: eq('${{ parameters.action }}', 'rollback')

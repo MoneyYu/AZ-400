@@ -31,16 +31,15 @@ parameters:
     type: boolean
     default: false
 
-pool:
-  ${{ if eq(parameters.agentPool, 'Hosted') }}:
-    vmImage: ubuntu-latest
-  ${{ else }}:
-    name: ${{ parameters.agentPool }}
-    demands:
-      - Agent.OS -equals Linux
-
 stages:
   - stage: Validate
+    pool:
+      ${{ if eq(parameters.agentPool, 'Hosted') }}:
+        vmImage: ubuntu-latest
+      ${{ else }}:
+        name: ${{ parameters.agentPool }}
+        demands:
+          - Agent.OS -equals Linux
     jobs:
       - job: BicepBuild
         steps:
@@ -53,6 +52,13 @@ stages:
 
   - ${{ if eq(parameters.action, 'plan') }}:
       - stage: WhatIf
+        pool:
+          ${{ if eq(parameters.agentPool, 'Hosted') }}:
+            vmImage: ubuntu-latest
+          ${{ else }}:
+            name: ${{ parameters.agentPool }}
+            demands:
+              - Agent.OS -equals Linux
         dependsOn: Validate
         condition: and(succeeded(), ne(variables['Build.Reason'], 'PullRequest'))
         jobs:

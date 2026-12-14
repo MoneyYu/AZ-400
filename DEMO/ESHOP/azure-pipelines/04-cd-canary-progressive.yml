@@ -41,16 +41,15 @@ resources:
       source: 01-ci-build-test
       trigger: none
 
-pool:
-  ${{ if eq(parameters.agentPool, 'Hosted') }}:
-    vmImage: ubuntu-latest
-  ${{ else }}:
-    name: ${{ parameters.agentPool }}
-    demands:
-      - Agent.OS -equals Linux
-
 stages:
   - stage: DeployCanary
+    pool:
+      ${{ if eq(parameters.agentPool, 'Hosted') }}:
+        vmImage: ubuntu-latest
+      ${{ else }}:
+        name: ${{ parameters.agentPool }}
+        demands:
+          - Agent.OS -equals Linux
     displayName: Deploy selected CI ZIP
     condition: eq('${{ parameters.action }}', 'route')
     jobs:
@@ -103,6 +102,13 @@ stages:
                     strictIdentity: true
 
   - stage: Canary10
+    pool:
+      ${{ if eq(parameters.agentPool, 'Hosted') }}:
+        vmImage: ubuntu-latest
+      ${{ else }}:
+        name: ${{ parameters.agentPool }}
+        demands:
+          - Agent.OS -equals Linux
     displayName: Route 10 percent
     dependsOn: DeployCanary
     condition: and(succeeded(), eq('${{ parameters.action }}', 'route'))
@@ -133,6 +139,13 @@ stages:
                     percentage: 10
 
   - stage: Canary50
+    pool:
+      ${{ if eq(parameters.agentPool, 'Hosted') }}:
+        vmImage: ubuntu-latest
+      ${{ else }}:
+        name: ${{ parameters.agentPool }}
+        demands:
+          - Agent.OS -equals Linux
     displayName: Route 50 percent
     dependsOn: Canary10
     condition: and(succeeded(), eq('${{ parameters.action }}', 'route'))
@@ -164,6 +177,13 @@ stages:
                     minimumCandidateRequests: 5
 
   - stage: Rollback
+    pool:
+      ${{ if eq(parameters.agentPool, 'Hosted') }}:
+        vmImage: ubuntu-latest
+      ${{ else }}:
+        name: ${{ parameters.agentPool }}
+        demands:
+          - Agent.OS -equals Linux
     displayName: Clear routing after failure
     dependsOn:
       - DeployCanary
@@ -190,6 +210,13 @@ stages:
                     baselineVersion: ${{ parameters.expectedBaselineVersion }}
 
   - stage: RollbackManual
+    pool:
+      ${{ if eq(parameters.agentPool, 'Hosted') }}:
+        vmImage: ubuntu-latest
+      ${{ else }}:
+        name: ${{ parameters.agentPool }}
+        demands:
+          - Agent.OS -equals Linux
     displayName: Clear routing
     dependsOn: []
     condition: eq('${{ parameters.action }}', 'rollback')

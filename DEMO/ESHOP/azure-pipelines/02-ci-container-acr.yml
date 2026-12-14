@@ -29,16 +29,6 @@ parameters:
     type: string
     default: AZ400-SelfHosted-Sandbox
 
-pool:
-  ${{ if eq(parameters.agentPool, 'Hosted') }}:
-    vmImage: ubuntu-latest
-  ${{ else }}:
-    name: ${{ parameters.agentPool }}
-    demands:
-      - Agent.OS -equals Linux
-      - ${{ if eq(parameters.buildMode, 'docker') }}:
-        - DOCKER_DAEMON -equals true
-
 variables:
   imageRepository: contoso-eshop
 
@@ -47,6 +37,15 @@ stages:
     displayName: Build scan push
     jobs:
       - job: Image
+        pool:
+          ${{ if eq(parameters.agentPool, 'Hosted') }}:
+            vmImage: ubuntu-latest
+          ${{ else }}:
+            name: ${{ parameters.agentPool }}
+            demands:
+              - Agent.OS -equals Linux
+              - ${{ if eq(parameters.buildMode, 'docker') }}:
+                - DOCKER_DAEMON -equals true
         steps:
           - task: PowerShell@2
             displayName: Validate image inputs
