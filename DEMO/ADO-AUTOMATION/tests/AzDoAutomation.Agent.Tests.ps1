@@ -100,6 +100,15 @@ Describe 'Linux agent startup contract' {
 }
 
 Describe 'Self-hosted agent start dry runs' {
+    It 'keeps secret-bearing temp files outside the build context' {
+        $source = Read-AgentFile $startScript
+        @([regex]::Matches(
+            $source,
+            'Join-Path \(\[IO\.Path\]::GetTempPath\(\)\) "(?:\.az400-agent-[^"]+\.env|\.az400-aci-[^"]+\.json)"'
+        )).Count | Should Be 3
+        $source | Should Not Match 'Join-Path \$agentDir "(?:\.az400-agent-[^"]+\.env|\.az400-aci-[^"]+\.json)"'
+    }
+
     It 'defaults to WSLC and plans only the requested build and run' {
         $result = @(Invoke-WithAgentPat { & $startScript -Organization 'https://dev.azure.com/example' -DryRun })
         $result.Count | Should Be 1

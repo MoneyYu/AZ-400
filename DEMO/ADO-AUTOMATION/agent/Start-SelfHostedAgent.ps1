@@ -146,8 +146,8 @@ switch ($Carrier) {
         }
 
         $id = [guid]::NewGuid().ToString('N')
-        $envFile = Join-Path $agentDir ".az400-agent-$id.env"
-        $cidFile = Join-Path $agentDir ".az400-agent-$id.cid"
+        $envFile = Join-Path ([IO.Path]::GetTempPath()) ".az400-agent-$id.env"
+        $cidFile = Join-Path ([IO.Path]::GetTempPath()) ".az400-agent-$id.cid"
         try {
             New-AgentEnvironmentFile -Path $envFile -Pat $pat
             try {
@@ -199,7 +199,7 @@ switch ($Carrier) {
             }
         }
 
-        $envFile = Join-Path $agentDir ".az400-agent-$([guid]::NewGuid().ToString('N')).env"
+        $envFile = Join-Path ([IO.Path]::GetTempPath()) ".az400-agent-$([guid]::NewGuid().ToString('N')).env"
         try {
             New-AgentEnvironmentFile -Path $envFile -Pat $pat
             $runArguments = @(
@@ -369,7 +369,7 @@ switch ($Carrier) {
             )
         }
 
-        $aciSpecFile = Join-Path $agentDir ".az400-aci-$([guid]::NewGuid().ToString('N')).json"
+        $aciSpecFile = Join-Path ([IO.Path]::GetTempPath()) ".az400-aci-$([guid]::NewGuid().ToString('N')).json"
         try {
             [IO.File]::WriteAllText(
                 $aciSpecFile,
