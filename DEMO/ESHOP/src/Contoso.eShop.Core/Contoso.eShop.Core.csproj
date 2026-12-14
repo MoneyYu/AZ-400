@@ -1,0 +1,6 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <IsPackable>true</IsPackable>
+    <Description>Domain models, pricing, experiments, and storage contracts for Contoso eShop.</Description>
+  </PropertyGroup>
+</Project>
