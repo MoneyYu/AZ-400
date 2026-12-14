@@ -162,7 +162,7 @@ foreach ($groupName in $groupSpecs.Keys) {
 
 $environments = (Invoke-AzDoRest @target -Area distributedtask -Resource environments).value
 $production = $null
-foreach ($name in @('dev','staging','canary','canary-rollback','production','aks')) {
+foreach ($name in @('dev','staging','blue-green','slot-rollback','canary','canary-rollback','production','aks')) {
     $environment = Select-Exact @($environments | Where-Object { $_.name -ceq $name }) $name
     if (-not $environment) {
         $environment = Invoke-AzDoRest @target -Area distributedtask -Resource environments -Method POST -NoRetry `
