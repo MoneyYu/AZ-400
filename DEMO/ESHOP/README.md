@@ -38,9 +38,9 @@ Open the storefront at `http://127.0.0.1:5210/Catalog`. The Public API exposes
 `/health`. Readiness checks seed data and a nonempty catalog; it also checks
 local state-directory writability or Azure Table reachability, as applicable.
 
-Use only one local Web writer for a shared state directory. The local store's
-lock coordinates instances within a process, **not separate processes**.
-Use Azure storage for a multi-instance deployment.
+Local writers using the same state directory coordinate through a lock file.
+Use Azure storage for multi-node deployments; local locking depends on all
+writers cooperating and on the shared filesystem's locking semantics.
 
 ## Classroom flows
 
@@ -58,9 +58,15 @@ Use Azure storage for a multi-instance deployment.
   shipping step followed by review. When the experiment is enabled, the Core
   allocator assigns each visitor to Variant A (classic) or B (express) using
   the run ID and protected visitor ID. A changed basket or quote requires
-  starting checkout again. Checkout and basket operations are serialized per
-  visitor within one Web process, but order creation and basket clearing are
-  not a cross-store transaction or a multi-instance idempotency guarantee.
+  starting checkout again. A valid submitted ticket can be retried without
+  creating another order, even on another worker; the same contents at a new
+  basket revision can be purchased separately. Only the purchased revision is
+  cleared. Azure commits the order and purchase marker together, then clears
+  the basket conditionally; a retry completes a pending clear if necessary.
+  Tickets expire after two hours. Existing pre-upgrade checkout forms are
+  invalidated; drain old Web workers before relying on the new guarantee.
+- If an Azure basket write has an uncertain outcome after a conflict, the
+  app returns HTTP 409 instead of repeating it. Check the basket before retrying.
 - `/Experiments` shows flag values for the selected persona and the live,
   per-process experiment summary. Preview links `?variant=A` and `?variant=B`
   are excluded from impression and conversion metrics, including subsequent
@@ -104,9 +110,11 @@ underscores, for example `EShop__StateDataPath` and
 The local store writes `eshop-state.json` atomically and rejects malformed or
 duplicate state, including review IDs already present in the seed, instead of
 overwriting it. Restore the state file from a backup or move the invalid file
-aside to start fresh; the seed files are not changed. Its lock coordinates
-instances within one process, not multiple processes sharing the same state
-directory.
+aside to start fresh; the seed files are not changed. Order, purchase marker,
+and matching basket clear are committed together. `.eshop-state.lock`
+coordinates cooperating processes using the same state directory; do not
+remove it while a writer is running. On Unix its locking is advisory.
+Preserve the purchase markers when backing up or restoring state.
 
 The Web host stores ASP.NET Core Data Protection keys under the local state
 directory's `keys` subdirectory. With Azure storage configured it creates the
@@ -122,8 +130,9 @@ on demand. Order sequences continue globally across years from the seed and
 stop with an explicit error after `9999`; Azure reserves a sequence atomically
 when concurrent writers add orders. If an SDK retry reports an existing entity
 after a committed response was lost, a per-call token identifies the original
-order instead of creating another. A caller-initiated retry is a new call and
-is not deduplicated. Leave a new review's ID empty to generate a GUID. Azure
+order instead of creating another. Direct `AddOrderAsync` calls do not
+deduplicate caller-initiated retries; checkout uses `PlaceOrderOnceAsync` with
+a stable purchase key instead. Leave a new review's ID empty to generate a GUID. Azure
 cannot guarantee rejection of simultaneous caller-supplied duplicate review IDs
 for different product partitions.
 

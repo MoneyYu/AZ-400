@@ -157,6 +157,115 @@ public sealed class CheckoutTests
     }
 
     [Fact]
+    public async Task ReplayingAPurchasedTicketReturnsTheOriginalOrderAndKeepsANewerBasket()
+    {
+        using var scope = new EshopTestScope();
+        await using var app = scope.CreateApp<WebProgram>();
+        using var client = app.CreateClient(ClientOptions);
+        await UseExpressAsync(client);
+        await AddItemAsync(client);
+        var checkout = await HtmlForms.GetAsync(client, "/Checkout");
+        using var first = await HtmlForms.PostAsync(client, checkout, "#express-form", Address);
+        Assert.Equal(HttpStatusCode.Redirect, first.StatusCode);
+        await AddItemAsync(client);
+
+        using var replay = await HtmlForms.PostAsync(client, checkout, "#express-form", Address);
+
+        Assert.Equal(HttpStatusCode.Redirect, replay.StatusCode);
+        Assert.Equal(first.Headers.Location, replay.Headers.Location);
+        var basket = await HtmlForms.GetAsync(client, "/Basket");
+        Assert.Equal("1", basket.QuerySelector("[data-basket-sku='ESH-001']")?.GetAttribute("data-quantity"));
+        using var orders = await client.GetAsync("/api/orders");
+        Assert.Equal("251", orders.Headers.GetValues("X-Total-Count").Single());
+    }
+
+    [Fact]
+    public async Task ReplayingClassicReviewReturnsTheOriginalOrder()
+    {
+        using var scope = new EshopTestScope();
+        await using var app = scope.CreateApp<WebProgram>();
+        using var client = app.CreateClient(ClientOptions);
+        await AddItemAsync(client);
+        var checkout = await HtmlForms.GetAsync(client, "/Checkout");
+        using var shipping = await HtmlForms.PostAsync(client, checkout, "#shipping-form", Address);
+        var review = await HtmlForms.ReadAsync(shipping);
+
+        using var first = await HtmlForms.PostAsync(client, review, "#place-order-form");
+        using var replay = await HtmlForms.PostAsync(client, review, "#place-order-form");
+
+        Assert.Equal(HttpStatusCode.Redirect, first.StatusCode);
+        Assert.Equal(first.Headers.Location, replay.Headers.Location);
+        using var orders = await client.GetAsync("/api/orders");
+        Assert.Equal("251", orders.Headers.GetValues("X-Total-Count").Single());
+    }
+
+    [Fact]
+    public async Task UnpurchasedTicketIsRejectedAfterBasketContentsAreRestored()
+    {
+        using var scope = new EshopTestScope();
+        await using var app = scope.CreateApp<WebProgram>();
+        using var client = app.CreateClient(ClientOptions);
+        await UseExpressAsync(client);
+        await AddItemAsync(client);
+        var checkout = await HtmlForms.GetAsync(client, "/Checkout");
+        var basket = await HtmlForms.GetAsync(client, "/Basket");
+        using var remove = await HtmlForms.PostAsync(client, basket, "[data-update-sku='ESH-001']",
+            new Dictionary<string, string> { ["quantity"] = "0" });
+        await AddItemAsync(client);
+
+        using var stale = await HtmlForms.PostAsync(client, checkout, "#express-form", Address);
+
+        Assert.Equal(HttpStatusCode.Conflict, stale.StatusCode);
+        using var orders = await client.GetAsync("/api/orders");
+        Assert.Equal("250", orders.Headers.GetValues("X-Total-Count").Single());
+    }
+
+    [Fact]
+    public async Task UnpurchasedTicketIsRejectedAfterPromoChangesAndIsRestored()
+    {
+        using var scope = new EshopTestScope();
+        await using var app = scope.CreateApp<WebProgram>();
+        using var client = app.CreateClient(ClientOptions);
+        await UseExpressAsync(client);
+        await AddItemAsync(client);
+        var checkout = await HtmlForms.GetAsync(client, "/Checkout");
+        var basket = await HtmlForms.GetAsync(client, "/Basket");
+        using var apply = await HtmlForms.PostAsync(client, basket, "#promo-form",
+            new Dictionary<string, string> { ["code"] = "FREESHIP10" });
+        basket = await HtmlForms.GetAsync(client, "/Basket");
+        using var remove = await HtmlForms.PostAsync(client, basket, "#promo-form",
+            new Dictionary<string, string> { ["code"] = "" });
+
+        using var stale = await HtmlForms.PostAsync(client, checkout, "#express-form", Address);
+
+        Assert.Equal(HttpStatusCode.Conflict, stale.StatusCode);
+        using var orders = await client.GetAsync("/api/orders");
+        Assert.Equal("250", orders.Headers.GetValues("X-Total-Count").Single());
+    }
+
+    [Fact]
+    public async Task SameContentsAtANewBasketRevisionCanBePurchasedAgain()
+    {
+        using var scope = new EshopTestScope();
+        await using var app = scope.CreateApp<WebProgram>();
+        using var client = app.CreateClient(ClientOptions);
+        await UseExpressAsync(client);
+        await AddItemAsync(client);
+        var firstCheckout = await HtmlForms.GetAsync(client, "/Checkout");
+        using var first = await HtmlForms.PostAsync(client, firstCheckout, "#express-form", Address);
+        await AddItemAsync(client);
+        var secondCheckout = await HtmlForms.GetAsync(client, "/Checkout");
+
+        using var second = await HtmlForms.PostAsync(client, secondCheckout, "#express-form", Address);
+
+        Assert.Equal(HttpStatusCode.Redirect, first.StatusCode);
+        Assert.Equal(HttpStatusCode.Redirect, second.StatusCode);
+        Assert.NotEqual(first.Headers.Location, second.Headers.Location);
+        using var orders = await client.GetAsync("/api/orders");
+        Assert.Equal("252", orders.Headers.GetValues("X-Total-Count").Single());
+    }
+
+    [Fact]
     public async Task ConcurrentDuplicateCheckoutSubmissionsCreateOnlyOneOrder()
     {
         using var scope = new EshopTestScope();
@@ -173,8 +282,8 @@ public sealed class CheckoutTests
             HtmlForms.PostAsync(client, checkout, "#express-form", Address));
         try
         {
-            Assert.Single(responses, response => response.StatusCode == HttpStatusCode.Redirect);
-            Assert.Single(responses, response => response.StatusCode == HttpStatusCode.Conflict);
+            Assert.All(responses, response => Assert.Equal(HttpStatusCode.Redirect, response.StatusCode));
+            Assert.Single(responses.Select(response => response.Headers.Location).Distinct());
             using var orders = await client.GetAsync("/api/orders");
             Assert.Equal("251", orders.Headers.GetValues("X-Total-Count").Single());
         }
@@ -185,6 +294,14 @@ public sealed class CheckoutTests
                 response.Dispose();
             }
         }
+    }
+
+    private static async Task UseExpressAsync(HttpClient client)
+    {
+        var catalog = await HtmlForms.GetAsync(client, "/Catalog");
+        using var response = await HtmlForms.PostAsync(client, catalog, "#persona-form",
+            new Dictionary<string, string> { ["persona"] = "beta" });
+        Assert.Equal(HttpStatusCode.Redirect, response.StatusCode);
     }
 
     internal static async Task AddItemAsync(HttpClient client)

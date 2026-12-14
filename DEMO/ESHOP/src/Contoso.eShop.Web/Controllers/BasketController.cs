@@ -27,18 +27,20 @@ public sealed class BasketController(IEshopStore store, VisitorSession visitor, 
                 return NotFound();
             }
 
-            var basket = await store.GetBasketAsync(visitorId, cancellationToken);
-            var existing = basket.Items.FirstOrDefault(item => string.Equals(item.Sku, product.Sku, StringComparison.OrdinalIgnoreCase));
-            var updatedQuantity = (long)(existing?.Quantity ?? 0) + quantity;
-            if (updatedQuantity > Math.Min(99, product.StockOnHand))
+            var error = await MutateAsync(visitorId, basket =>
             {
-                return BadRequest("Quantity exceeds available stock.");
-            }
+                var existing = basket.Items.FirstOrDefault(item => string.Equals(item.Sku, product.Sku, StringComparison.OrdinalIgnoreCase));
+                var updatedQuantity = (long)(existing?.Quantity ?? 0) + quantity;
+                if (updatedQuantity > Math.Min(99, product.StockOnHand))
+                {
+                    return (null, BadRequest("Quantity exceeds available stock."));
+                }
 
-            var items = basket.Items.Where(item => !string.Equals(item.Sku, product.Sku, StringComparison.OrdinalIgnoreCase))
-                .Append(new BasketItem(product.Sku, (int)updatedQuantity)).ToArray();
-            await store.SaveBasketAsync(basket with { Items = items }, cancellationToken);
-            return LocalRedirect(Url.IsLocalUrl(returnUrl) ? returnUrl! : "/Basket");
+                var items = basket.Items.Where(item => !string.Equals(item.Sku, product.Sku, StringComparison.OrdinalIgnoreCase))
+                    .Append(new BasketItem(product.Sku, (int)updatedQuantity)).ToArray();
+                return (basket with { Items = items }, null);
+            }, cancellationToken);
+            return error ?? LocalRedirect(Url.IsLocalUrl(returnUrl) ? returnUrl! : "/Basket");
         }, cancellationToken);
     }
 
@@ -64,20 +66,22 @@ public sealed class BasketController(IEshopStore store, VisitorSession visitor, 
                 return BadRequest("Quantity exceeds available stock.");
             }
 
-            var basket = await store.GetBasketAsync(visitorId, cancellationToken);
-            if (!basket.Items.Any(item => string.Equals(item.Sku, product.Sku, StringComparison.OrdinalIgnoreCase)))
+            var error = await MutateAsync(visitorId, basket =>
             {
-                return NotFound();
-            }
+                if (!basket.Items.Any(item => string.Equals(item.Sku, product.Sku, StringComparison.OrdinalIgnoreCase)))
+                {
+                    return (null, NotFound());
+                }
 
-            var items = basket.Items.Where(item => !string.Equals(item.Sku, product.Sku, StringComparison.OrdinalIgnoreCase)).ToList();
-            if (quantity > 0)
-            {
-                items.Add(new BasketItem(product.Sku, quantity));
-            }
+                var items = basket.Items.Where(item => !string.Equals(item.Sku, product.Sku, StringComparison.OrdinalIgnoreCase)).ToList();
+                if (quantity > 0)
+                {
+                    items.Add(new BasketItem(product.Sku, quantity));
+                }
 
-            await store.SaveBasketAsync(basket with { Items = items }, cancellationToken);
-            return RedirectToAction(nameof(Index));
+                return (basket with { Items = items }, null);
+            }, cancellationToken);
+            return error ?? RedirectToAction(nameof(Index));
         }, cancellationToken);
     }
 
@@ -92,25 +96,64 @@ public sealed class BasketController(IEshopStore store, VisitorSession visitor, 
         var visitorId = visitor.GetId(HttpContext);
         return await locks.RunAsync<IActionResult>(visitorId, async () =>
         {
-            var basket = await store.GetBasketAsync(visitorId, cancellationToken);
-            var items = basket.Items.Where(item => !string.Equals(item.Sku, sku, StringComparison.OrdinalIgnoreCase)).ToArray();
-            await store.SaveBasketAsync(basket with { Items = items }, cancellationToken);
-            return RedirectToAction(nameof(Index));
+            var error = await MutateAsync(visitorId, basket =>
+            {
+                var items = basket.Items.Where(item => !string.Equals(item.Sku, sku, StringComparison.OrdinalIgnoreCase)).ToArray();
+                return (basket with { Items = items }, null);
+            }, cancellationToken);
+            return error ?? RedirectToAction(nameof(Index));
         }, cancellationToken);
     }
 
     [HttpPost("/Basket/Promo")]
-    public IActionResult Promo(string? code)
+    public async Task<IActionResult> Promo(string? code, CancellationToken cancellationToken)
     {
-        if (string.IsNullOrWhiteSpace(code) || string.Equals(code.Trim(), BasketService.PromoCode, StringComparison.OrdinalIgnoreCase))
-        {
-            BasketService.SetPromo(HttpContext, string.IsNullOrWhiteSpace(code) ? null : BasketService.PromoCode);
-        }
-        else
+        if (!string.IsNullOrWhiteSpace(code) && !string.Equals(code.Trim(), BasketService.PromoCode, StringComparison.OrdinalIgnoreCase))
         {
             TempData["BasketError"] = "That promo code is not recognized.";
+            return RedirectToAction(nameof(Index));
         }
 
-        return RedirectToAction(nameof(Index));
+        var visitorId = visitor.GetId(HttpContext);
+        return await locks.RunAsync<IActionResult>(visitorId, async () =>
+        {
+            var error = await MutateAsync(visitorId, basket => (basket, null), cancellationToken);
+            if (error is not null)
+            {
+                return error;
+            }
+
+            BasketService.SetPromo(HttpContext, string.IsNullOrWhiteSpace(code) ? null : BasketService.PromoCode);
+            return RedirectToAction(nameof(Index));
+        }, cancellationToken);
+    }
+
+    private async Task<IActionResult?> MutateAsync(
+        string visitorId, Func<Basket, (Basket? Updated, IActionResult? Error)> mutation, CancellationToken cancellationToken)
+    {
+        for (var attempt = 0; attempt < 8; attempt++)
+        {
+            var basket = await store.GetBasketAsync(visitorId, cancellationToken);
+            var (updated, error) = mutation(basket);
+            if (error is not null)
+            {
+                return error;
+            }
+
+            try
+            {
+                await store.SaveBasketAsync(updated!, cancellationToken);
+                return null;
+            }
+            catch (BasketConcurrencyException)
+            {
+            }
+            catch (BasketWriteOutcomeUnknownException exception)
+            {
+                return Conflict(exception.Message);
+            }
+        }
+
+        return Conflict("The basket changed repeatedly. Please try again.");
     }
 }

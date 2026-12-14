@@ -9,6 +9,7 @@ internal sealed class EshopTestScope : IDisposable
     private static readonly string EshopRoot = FindEshopRoot();
     private readonly Dictionary<string, string?> _settings = new();
 
+    public static string Root => EshopRoot;
     public string StateDirectory { get; } = Path.Combine(EshopRoot, ".test-state", Guid.NewGuid().ToString("N"));
 
     public EshopTestScope Configure(string key, string? value)

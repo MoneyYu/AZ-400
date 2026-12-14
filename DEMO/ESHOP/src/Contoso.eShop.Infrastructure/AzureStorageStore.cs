@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using System.Text;
+using Azure.Data.Tables;
 using Contoso.eShop.Core;
 
 namespace Contoso.eShop.Infrastructure;
@@ -49,7 +50,8 @@ public sealed class AzureStorageStore : IEshopStore
     {
         var seed = await _seed.GetAsync(cancellationToken).ConfigureAwait(false);
         var entities = await _gateway.QueryAsync(OrdersTable, OrdersPartition, cancellationToken).ConfigureAwait(false);
-        var saved = entities.Select(TableJson.Deserialize<Order>).ToArray();
+        var saved = entities.Where(entity => entity.RowKey.StartsWith("sequence-", StringComparison.Ordinal))
+            .Select(TableJson.Deserialize<Order>).ToArray();
         return StoreData.Merge(seed.Orders, saved, order => order.Id);
     }
 
@@ -98,6 +100,56 @@ public sealed class AzureStorageStore : IEshopStore
         }
     }
 
+    public async Task<Order?> GetOrderByPurchaseKeyAsync(string purchaseKey, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(purchaseKey);
+        var entity = await _gateway.GetAsync(OrdersTable, OrdersPartition, PurchaseKey(purchaseKey), cancellationToken).ConfigureAwait(false);
+        return entity is null ? null : TableJson.Deserialize<PurchaseMarker>(entity).Order;
+    }
+
+    public async Task<PurchaseResult> PlaceOrderOnceAsync(
+        Order order, string purchaseKey, string basketId, long basketRevision, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(order);
+        ArgumentException.ThrowIfNullOrWhiteSpace(purchaseKey);
+        ArgumentException.ThrowIfNullOrWhiteSpace(basketId);
+        ArgumentOutOfRangeException.ThrowIfNegative(basketRevision);
+        var row = PurchaseKey(purchaseKey);
+        var existing = await _gateway.GetAsync(OrdersTable, OrdersPartition, row, cancellationToken).ConfigureAwait(false);
+        if (existing is not null)
+        {
+            return await CompletePurchaseAsync(existing, null, cancellationToken).ConfigureAwait(false);
+        }
+
+        var writeToken = Guid.NewGuid().ToString("N");
+        while (true)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var orders = await GetOrdersAsync(cancellationToken).ConfigureAwait(false);
+            existing = await _gateway.GetAsync(OrdersTable, OrdersPartition, row, cancellationToken).ConfigureAwait(false);
+            if (existing is not null)
+            {
+                return await CompletePurchaseAsync(existing, writeToken, cancellationToken).ConfigureAwait(false);
+            }
+
+            var added = order with { Id = OrderIds.Next(order.OrderDate, orders) };
+            var marker = TableJson.Serialize(OrdersPartition, row, new PurchaseMarker(added, basketId, basketRevision));
+            marker["WriteToken"] = writeToken;
+            var orderEntity = TableJson.Serialize(OrdersPartition, OrderKey(added.Id), added);
+            if (await _gateway.TryAddBatchAsync(OrdersTable, [marker, orderEntity], cancellationToken).ConfigureAwait(false))
+            {
+                var cleared = await ClearPurchasedBasketAsync(basketId, basketRevision, cancellationToken).ConfigureAwait(false);
+                return new PurchaseResult(added, true, cleared);
+            }
+
+            existing = await _gateway.GetAsync(OrdersTable, OrdersPartition, row, cancellationToken).ConfigureAwait(false);
+            if (existing is not null)
+            {
+                return await CompletePurchaseAsync(existing, writeToken, cancellationToken).ConfigureAwait(false);
+            }
+        }
+    }
+
     public async Task<IReadOnlyList<ProductReview>> GetReviewsAsync(string? productSku = null, CancellationToken cancellationToken = default)
     {
         if (productSku is not null && string.IsNullOrWhiteSpace(productSku))
@@ -142,11 +194,42 @@ public sealed class AzureStorageStore : IEshopStore
         return entity is null ? new Basket(visitorId, []) : TableJson.Deserialize<Basket>(entity);
     }
 
-    public Task SaveBasketAsync(Basket basket, CancellationToken cancellationToken = default)
+    public async Task SaveBasketAsync(Basket basket, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(basket);
         ArgumentException.ThrowIfNullOrWhiteSpace(basket.Id);
-        return _gateway.UpsertAsync(BasketsTable, TableJson.Serialize(BasketsPartition, BasketKey(basket.Id), basket), cancellationToken);
+        ArgumentOutOfRangeException.ThrowIfNegative(basket.Revision);
+        var row = BasketKey(basket.Id);
+        var current = await _gateway.GetAsync(BasketsTable, BasketsPartition, row, cancellationToken).ConfigureAwait(false);
+        var currentRevision = current is null ? 0 : TableJson.Deserialize<Basket>(current).Revision;
+        if (basket.Revision != currentRevision)
+        {
+            throw new BasketConcurrencyException();
+        }
+
+        var updated = basket with { Revision = checked(currentRevision + 1) };
+        var entity = TableJson.Serialize(BasketsPartition, row, updated);
+        var writeToken = Guid.NewGuid().ToString("N");
+        entity["WriteToken"] = writeToken;
+        var saved = current is null
+            ? await _gateway.TryAddAsync(BasketsTable, entity, cancellationToken).ConfigureAwait(false)
+            : await _gateway.TryReplaceAsync(BasketsTable, entity, current.ETag, cancellationToken).ConfigureAwait(false);
+        if (!saved)
+        {
+            var latest = await _gateway.GetAsync(BasketsTable, BasketsPartition, row, cancellationToken).ConfigureAwait(false);
+            if (HasWriteToken(latest, writeToken))
+            {
+                return;
+            }
+
+            // A later revision may have replaced our token after this write committed.
+            if (latest is null || TableJson.Deserialize<Basket>(latest).Revision != updated.Revision)
+            {
+                throw new BasketWriteOutcomeUnknownException();
+            }
+
+            throw new BasketConcurrencyException();
+        }
     }
 
     public Task SaveProductAsync(CatalogItem product, CancellationToken cancellationToken = default)
@@ -156,9 +239,50 @@ public sealed class AzureStorageStore : IEshopStore
         return _gateway.UpsertAsync(ProductsTable, TableJson.Serialize(ProductsPartition, SkuKey(product.Sku), product), cancellationToken);
     }
 
+    private async Task<PurchaseResult> CompletePurchaseAsync(TableEntity entity, string? writeToken, CancellationToken cancellationToken)
+    {
+        var marker = TableJson.Deserialize<PurchaseMarker>(entity);
+        var cleared = await ClearPurchasedBasketAsync(marker.BasketId, marker.BasketRevision, cancellationToken).ConfigureAwait(false);
+        return new PurchaseResult(marker.Order, writeToken is not null && HasWriteToken(entity, writeToken), cleared);
+    }
+
+    private async Task<bool> ClearPurchasedBasketAsync(string basketId, long basketRevision, CancellationToken cancellationToken)
+    {
+        var row = BasketKey(basketId);
+        var current = await _gateway.GetAsync(BasketsTable, BasketsPartition, row, cancellationToken).ConfigureAwait(false);
+        if (current is null)
+        {
+            return false;
+        }
+
+        var basket = TableJson.Deserialize<Basket>(current);
+        if (basket.Revision != basketRevision)
+        {
+            return false;
+        }
+
+        var cleared = basket with { Items = [], Revision = checked(basket.Revision + 1) };
+        var entity = TableJson.Serialize(BasketsPartition, row, cleared);
+        var writeToken = Guid.NewGuid().ToString("N");
+        entity["WriteToken"] = writeToken;
+        if (await _gateway.TryReplaceAsync(BasketsTable, entity, current.ETag, cancellationToken).ConfigureAwait(false))
+        {
+            return true;
+        }
+
+        return HasWriteToken(await _gateway.GetAsync(BasketsTable, BasketsPartition, row, cancellationToken).ConfigureAwait(false), writeToken);
+    }
+
+    private static bool HasWriteToken(TableEntity? entity, string token) =>
+        entity is not null && entity.TryGetValue("WriteToken", out var value) &&
+        value is string saved && string.Equals(saved, token, StringComparison.Ordinal);
+
     private static string SkuKey(string sku) => Key(sku);
 
     private static string OrderKey(string id) => $"sequence-{id[^4..]}";
+
+    private static string PurchaseKey(string purchaseKey) =>
+        $"purchase-{Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(purchaseKey)))}";
 
     private static string Key(string value)
     {
@@ -168,4 +292,6 @@ public sealed class AzureStorageStore : IEshopStore
 
     private static string BasketKey(string visitorId) =>
         Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(visitorId)));
+
+    private sealed record PurchaseMarker(Order Order, string BasketId, long BasketRevision);
 }

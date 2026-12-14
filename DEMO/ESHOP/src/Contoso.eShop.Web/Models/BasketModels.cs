@@ -9,4 +9,5 @@ public sealed record BasketPage(
     PricingQuote Quote,
     string? PromoCode,
     bool FreeShippingBanner,
-    bool FlashSaleDiscount);
+    bool FlashSaleDiscount,
+    long Revision);

@@ -24,7 +24,7 @@ public sealed class BasketService(IEshopStore store, VisitorSession visitor, Fea
             ? PromoCode : null;
         var orderItems = lines.Select(line => new OrderItem(line.Product.Sku, line.Quantity, line.Product.UnitPrice, line.LineTotal));
         var quote = PricingRules.Quote(orderItems, promo ?? (flashSale ? PromoCode : null), freeShipping);
-        return new BasketPage(lines, quote, promo, freeShipping, flashSale);
+        return new BasketPage(lines, quote, promo, freeShipping, flashSale, basket.Revision);
     }
 
     public static void SetPromo(HttpContext context, string? code)

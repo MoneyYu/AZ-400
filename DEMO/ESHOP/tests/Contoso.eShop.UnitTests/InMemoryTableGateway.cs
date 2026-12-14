@@ -1,4 +1,5 @@
 using System.Text;
+using Azure;
 using Azure.Data.Tables;
 using Contoso.eShop.Infrastructure;
 
@@ -8,6 +9,7 @@ internal sealed class InMemoryTableGateway : ITableGateway
 {
     private readonly object _gate = new();
     private readonly Dictionary<(string Table, string Partition, string Row), TableEntity> _entities = [];
+    private long _version;
 
     public async Task<IReadOnlyList<TableEntity>> QueryAsync(string table, string? partition, CancellationToken cancellationToken)
     {
@@ -16,7 +18,7 @@ internal sealed class InMemoryTableGateway : ITableGateway
         lock (_gate)
         {
             return _entities.Where(pair => pair.Key.Table == table && (partition is null || pair.Key.Partition == partition))
-                .Select(pair => pair.Value).ToArray();
+                .Select(pair => Clone(pair.Value)).ToArray();
         }
     }
 
@@ -25,7 +27,8 @@ internal sealed class InMemoryTableGateway : ITableGateway
         cancellationToken.ThrowIfCancellationRequested();
         lock (_gate)
         {
-            return Task.FromResult(_entities.GetValueOrDefault((table, partition, row)));
+            var entity = _entities.GetValueOrDefault((table, partition, row));
+            return Task.FromResult(entity is null ? null : Clone(entity));
         }
     }
 
@@ -36,7 +39,62 @@ internal sealed class InMemoryTableGateway : ITableGateway
         await Task.Yield();
         lock (_gate)
         {
-            return _entities.TryAdd((table, entity.PartitionKey, entity.RowKey), entity);
+            var key = (table, entity.PartitionKey, entity.RowKey);
+            if (_entities.ContainsKey(key))
+            {
+                return false;
+            }
+
+            _entities.Add(key, Versioned(entity));
+            return true;
+        }
+    }
+
+    public async Task<bool> TryAddBatchAsync(string table, IReadOnlyList<TableEntity> entities, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        foreach (var entity in entities)
+        {
+            ValidateEntity(entity);
+        }
+
+        if (entities.Count == 0 || entities.Select(entity => entity.PartitionKey).Distinct().Count() != 1)
+        {
+            throw new InvalidOperationException("A transaction must contain entities in one partition.");
+        }
+
+        await Task.Yield();
+        lock (_gate)
+        {
+            var keys = entities.Select(entity => (table, entity.PartitionKey, entity.RowKey)).ToArray();
+            if (keys.Distinct().Count() != keys.Length || keys.Any(_entities.ContainsKey))
+            {
+                return false;
+            }
+
+            for (var index = 0; index < keys.Length; index++)
+            {
+                _entities.Add(keys[index], Versioned(entities[index]));
+            }
+
+            return true;
+        }
+    }
+
+    public Task<bool> TryReplaceAsync(string table, TableEntity entity, ETag ifMatch, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        ValidateEntity(entity);
+        lock (_gate)
+        {
+            var key = (table, entity.PartitionKey, entity.RowKey);
+            if (!_entities.TryGetValue(key, out var current) || !current.ETag.Equals(ifMatch))
+            {
+                return Task.FromResult(false);
+            }
+
+            _entities[key] = Versioned(entity);
+            return Task.FromResult(true);
         }
     }
 
@@ -46,10 +104,28 @@ internal sealed class InMemoryTableGateway : ITableGateway
         ValidateEntity(entity);
         lock (_gate)
         {
-            _entities[(table, entity.PartitionKey, entity.RowKey)] = entity;
+            _entities[(table, entity.PartitionKey, entity.RowKey)] = Versioned(entity);
         }
 
         return Task.CompletedTask;
+    }
+
+    private TableEntity Versioned(TableEntity entity)
+    {
+        var copy = Clone(entity);
+        copy.ETag = new ETag($"\"{++_version}\"");
+        return copy;
+    }
+
+    private static TableEntity Clone(TableEntity entity)
+    {
+        var copy = new TableEntity(entity.PartitionKey, entity.RowKey) { ETag = entity.ETag };
+        foreach (var property in entity)
+        {
+            copy[property.Key] = property.Value;
+        }
+
+        return copy;
     }
 
     private static void ValidateEntity(TableEntity entity)

@@ -54,6 +54,39 @@ internal sealed class AzureTableGateway : ITableGateway
         }
     }
 
+    public async Task<bool> TryAddBatchAsync(string table, IReadOnlyList<TableEntity> entities, CancellationToken cancellationToken)
+    {
+        var client = await OpenAsync(table, cancellationToken).ConfigureAwait(false);
+        try
+        {
+            var actions = entities.Select(entity => new TableTransactionAction(TableTransactionActionType.Add, entity));
+            await client.SubmitTransactionAsync(actions, cancellationToken).ConfigureAwait(false);
+            return true;
+        }
+        catch (RequestFailedException exception) when (
+            exception.Status == 409 && string.Equals(exception.ErrorCode, "EntityAlreadyExists", StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+    }
+
+    public async Task<bool> TryReplaceAsync(string table, TableEntity entity, ETag ifMatch, CancellationToken cancellationToken)
+    {
+        var client = await OpenAsync(table, cancellationToken).ConfigureAwait(false);
+        try
+        {
+            await client.UpdateEntityAsync(entity, ifMatch, TableUpdateMode.Replace, cancellationToken).ConfigureAwait(false);
+            return true;
+        }
+        catch (RequestFailedException exception) when (exception.Status == 412 ||
+            (exception.Status == 404 &&
+                (string.Equals(exception.ErrorCode, "EntityNotFound", StringComparison.OrdinalIgnoreCase) ||
+                 string.Equals(exception.ErrorCode, "ResourceNotFound", StringComparison.OrdinalIgnoreCase))))
+        {
+            return false;
+        }
+    }
+
     public async Task UpsertAsync(string table, TableEntity entity, CancellationToken cancellationToken)
     {
         var client = await OpenAsync(table, cancellationToken).ConfigureAwait(false);

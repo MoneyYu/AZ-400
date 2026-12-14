@@ -54,6 +54,12 @@ public sealed class CheckoutController(CheckoutService checkout, BasketService b
             return BadRequest();
         }
 
+        var existing = await checkout.GetExistingAsync(HttpContext, decision, cancellationToken);
+        if (existing is not null)
+        {
+            return Redirect($"/Orders/{existing.Id}");
+        }
+
         if (decision.Variant == "VariantA")
         {
             input = decision.Address!;
@@ -64,7 +70,10 @@ public sealed class CheckoutController(CheckoutService checkout, BasketService b
         var basket = await baskets.GetPageAsync(HttpContext, cancellationToken);
         if (!CheckoutService.Matches(decision, basket))
         {
-            return Conflict("The basket or its pricing changed. Start checkout again.");
+            existing = await checkout.GetExistingAsync(HttpContext, decision, cancellationToken);
+            return existing is null
+                ? Conflict("The basket or its pricing changed. Start checkout again.")
+                : Redirect($"/Orders/{existing.Id}");
         }
 
         if (!ModelState.IsValid)

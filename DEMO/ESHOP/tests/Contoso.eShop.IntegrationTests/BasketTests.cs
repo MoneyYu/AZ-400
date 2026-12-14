@@ -1,5 +1,9 @@
 using System.Net;
+using Contoso.eShop.Core;
+using Contoso.eShop.Infrastructure;
+using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
+using Microsoft.Extensions.DependencyInjection;
 using WebProgram = Contoso.eShop.Web.Program;
 
 namespace Contoso.eShop.IntegrationTests;
@@ -116,5 +120,57 @@ public sealed class BasketTests
                 response.Dispose();
             }
         }
+    }
+
+    [Fact]
+    public async Task AmbiguousBasketWriteReturnsConflictWithoutRetry()
+    {
+        using var scope = new EshopTestScope();
+        var store = new UnknownOutcomeStore(new LocalJsonStore(Path.Combine(EshopTestScope.Root, "sample-data"), scope.StateDirectory));
+        await using var app = scope.CreateApp<WebProgram>().WithWebHostBuilder(builder =>
+            builder.ConfigureServices(services => services.AddSingleton<IEshopStore>(store)));
+        using var client = app.CreateClient(ClientOptions);
+        var catalog = await HtmlForms.GetAsync(client, "/Catalog?query=ESH-001");
+
+        using var response = await HtmlForms.PostAsync(client, catalog, "[data-product-sku='ESH-001'] form");
+
+        Assert.Equal(HttpStatusCode.Conflict, response.StatusCode);
+        Assert.Contains("Check it before retrying", await response.Content.ReadAsStringAsync());
+        Assert.Equal(1, store.SaveAttempts);
+    }
+
+    private sealed class UnknownOutcomeStore(IEshopStore inner) : IEshopStore
+    {
+        public int SaveAttempts { get; private set; }
+
+        public Task<IReadOnlyList<CatalogItem>> GetProductsAsync(CancellationToken cancellationToken = default) =>
+            inner.GetProductsAsync(cancellationToken);
+        public Task<CatalogItem?> GetProductAsync(string sku, CancellationToken cancellationToken = default) =>
+            inner.GetProductAsync(sku, cancellationToken);
+        public Task<IReadOnlyList<Order>> GetOrdersAsync(CancellationToken cancellationToken = default) =>
+            inner.GetOrdersAsync(cancellationToken);
+        public Task<Order?> GetOrderAsync(string id, CancellationToken cancellationToken = default) =>
+            inner.GetOrderAsync(id, cancellationToken);
+        public Task<Order> AddOrderAsync(Order order, CancellationToken cancellationToken = default) =>
+            inner.AddOrderAsync(order, cancellationToken);
+        public Task<Order?> GetOrderByPurchaseKeyAsync(string purchaseKey, CancellationToken cancellationToken = default) =>
+            inner.GetOrderByPurchaseKeyAsync(purchaseKey, cancellationToken);
+        public Task<PurchaseResult> PlaceOrderOnceAsync(
+            Order order, string purchaseKey, string basketId, long basketRevision, CancellationToken cancellationToken = default) =>
+            inner.PlaceOrderOnceAsync(order, purchaseKey, basketId, basketRevision, cancellationToken);
+        public Task<IReadOnlyList<ProductReview>> GetReviewsAsync(string? productSku = null, CancellationToken cancellationToken = default) =>
+            inner.GetReviewsAsync(productSku, cancellationToken);
+        public Task<ProductReview> AddReviewAsync(ProductReview review, CancellationToken cancellationToken = default) =>
+            inner.AddReviewAsync(review, cancellationToken);
+        public Task<Basket> GetBasketAsync(string visitorId, CancellationToken cancellationToken = default) =>
+            inner.GetBasketAsync(visitorId, cancellationToken);
+        public Task SaveBasketAsync(Basket basket, CancellationToken cancellationToken = default)
+        {
+            SaveAttempts++;
+            throw new BasketWriteOutcomeUnknownException();
+        }
+
+        public Task SaveProductAsync(CatalogItem product, CancellationToken cancellationToken = default) =>
+            inner.SaveProductAsync(product, cancellationToken);
     }
 }

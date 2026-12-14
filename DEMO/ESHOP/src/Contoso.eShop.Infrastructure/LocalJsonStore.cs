@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Diagnostics;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using Contoso.eShop.Core;
@@ -62,6 +63,52 @@ public sealed class LocalJsonStore : IEshopStore
         }, cancellationToken);
     }
 
+    public Task<Order?> GetOrderByPurchaseKeyAsync(string purchaseKey, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(purchaseKey);
+        return ReadAsync((_, state) =>
+        {
+            var purchase = state.Purchases.FirstOrDefault(item => string.Equals(item.Key, purchaseKey, StringComparison.Ordinal));
+            return purchase is null ? null : state.Orders.Single(order =>
+                string.Equals(order.Id, purchase.OrderId, StringComparison.OrdinalIgnoreCase));
+        }, cancellationToken);
+    }
+
+    public Task<PurchaseResult> PlaceOrderOnceAsync(
+        Order order, string purchaseKey, string basketId, long basketRevision, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(order);
+        ArgumentException.ThrowIfNullOrWhiteSpace(purchaseKey);
+        ArgumentException.ThrowIfNullOrWhiteSpace(basketId);
+        ArgumentOutOfRangeException.ThrowIfNegative(basketRevision);
+        return WriteAsync((seed, state) =>
+        {
+            var purchase = state.Purchases.FirstOrDefault(item => string.Equals(item.Key, purchaseKey, StringComparison.Ordinal));
+            if (purchase is not null)
+            {
+                var existing = state.Orders.Single(item =>
+                    string.Equals(item.Id, purchase.OrderId, StringComparison.OrdinalIgnoreCase));
+                return new PurchaseResult(existing, false, false);
+            }
+
+            var added = order with { Id = OrderIds.Next(order.OrderDate, seed.Orders.Concat(state.Orders)) };
+            state.Orders.Add(added);
+            state.Purchases.Add(new PurchaseMarker(purchaseKey, added.Id));
+            var index = state.Baskets.FindIndex(item => string.Equals(item.Id, basketId, StringComparison.Ordinal));
+            var cleared = index >= 0 && state.Baskets[index].Revision == basketRevision;
+            if (cleared)
+            {
+                state.Baskets[index] = state.Baskets[index] with
+                {
+                    Items = [],
+                    Revision = checked(basketRevision + 1),
+                };
+            }
+
+            return new PurchaseResult(added, true, cleared);
+        }, cancellationToken);
+    }
+
     public Task<IReadOnlyList<ProductReview>> GetReviewsAsync(string? productSku = null, CancellationToken cancellationToken = default) =>
         ReadAsync<IReadOnlyList<ProductReview>>((seed, state) =>
             seed.Reviews.Concat(state.Reviews)
@@ -103,13 +150,20 @@ public sealed class LocalJsonStore : IEshopStore
         await WriteAsync((_, state) =>
         {
             var index = state.Baskets.FindIndex(existing => string.Equals(existing.Id, basket.Id, StringComparison.Ordinal));
+            var currentRevision = index < 0 ? 0 : state.Baskets[index].Revision;
+            if (basket.Revision != currentRevision)
+            {
+                throw new BasketConcurrencyException();
+            }
+
+            var updated = basket with { Revision = checked(currentRevision + 1) };
             if (index < 0)
             {
-                state.Baskets.Add(basket);
+                state.Baskets.Add(updated);
             }
             else
             {
-                state.Baskets[index] = basket;
+                state.Baskets[index] = updated;
             }
 
             return true;
@@ -151,12 +205,33 @@ public sealed class LocalJsonStore : IEshopStore
         }
     }
 
+    private async Task<FileStream> AcquireStateLockAsync(CancellationToken cancellationToken)
+    {
+        var directory = Path.GetDirectoryName(_stateFile) ?? throw new InvalidOperationException("The state path has no parent directory.");
+        Directory.CreateDirectory(directory);
+        var path = Path.Combine(directory, ".eshop-state.lock");
+        var started = Stopwatch.GetTimestamp();
+        while (true)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            try
+            {
+                return new FileStream(path, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+            }
+            catch (IOException) when (Stopwatch.GetElapsedTime(started) < TimeSpan.FromSeconds(30))
+            {
+                await Task.Delay(25, cancellationToken).ConfigureAwait(false);
+            }
+        }
+    }
+
     private async Task<T> WriteAsync<T>(Func<SeedData, LocalState, T> action, CancellationToken cancellationToken)
     {
         await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
             var seed = await _seed.GetAsync(cancellationToken).ConfigureAwait(false);
+            await using var processLock = await AcquireStateLockAsync(cancellationToken).ConfigureAwait(false);
             var state = await ReadStateAsync(seed, cancellationToken).ConfigureAwait(false);
             var result = action(seed, state);
             ValidateState(state, seed);
@@ -176,22 +251,27 @@ public sealed class LocalJsonStore : IEshopStore
             return new LocalState();
         }
 
-        await using var stream = File.OpenRead(_stateFile);
+        await using var stream = OpenStateReadStream(_stateFile);
         var state = await JsonSerializer.DeserializeAsync<LocalState>(stream, StateJsonOptions, cancellationToken).ConfigureAwait(false)
             ?? throw new JsonException($"The eShop state file is invalid: {_stateFile}");
         ValidateState(state, seed);
         return state;
     }
 
+    internal static FileStream OpenStateReadStream(string path) =>
+        new(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 4096,
+            FileOptions.Asynchronous | FileOptions.SequentialScan);
+
     private void ValidateState(LocalState state, SeedData seed)
     {
-        if (state.Products is null || state.Orders is null || state.Reviews is null || state.Baskets is null ||
+        if (state.Products is null || state.Orders is null || state.Reviews is null || state.Baskets is null || state.Purchases is null ||
             state.Products.Any(item => item is null || string.IsNullOrWhiteSpace(item.Sku)) ||
             state.Orders.Any(order => order is null || string.IsNullOrWhiteSpace(order.Id) ||
                 order.LineItems.Any(item => item is null || string.IsNullOrWhiteSpace(item.Sku))) ||
             state.Reviews.Any(review => review is null || string.IsNullOrWhiteSpace(review.Id) || string.IsNullOrWhiteSpace(review.ProductSku)) ||
             state.Baskets.Any(basket => basket is null || string.IsNullOrWhiteSpace(basket.Id) ||
-                basket.Items.Any(item => item is null || string.IsNullOrWhiteSpace(item.Sku))))
+                basket.Revision < 0 || basket.Items.Any(item => item is null || string.IsNullOrWhiteSpace(item.Sku))) ||
+            state.Purchases.Any(purchase => purchase is null || string.IsNullOrWhiteSpace(purchase.Key) || string.IsNullOrWhiteSpace(purchase.OrderId)))
         {
             throw new JsonException($"The eShop state file is invalid: {_stateFile}");
         }
@@ -199,7 +279,8 @@ public sealed class LocalJsonStore : IEshopStore
         if (HasDuplicates(state.Products.Select(item => item.Sku), StringComparer.OrdinalIgnoreCase) ||
             HasDuplicates(state.Orders.Select(order => order.Id), StringComparer.OrdinalIgnoreCase) ||
             HasDuplicates(state.Reviews.Select(review => review.Id), StringComparer.OrdinalIgnoreCase) ||
-            HasDuplicates(state.Baskets.Select(basket => basket.Id), StringComparer.Ordinal))
+            HasDuplicates(state.Baskets.Select(basket => basket.Id), StringComparer.Ordinal) ||
+            HasDuplicates(state.Purchases.Select(purchase => purchase.Key), StringComparer.Ordinal))
         {
             throw new JsonException($"The eShop state file contains duplicate keys: {_stateFile}");
         }
@@ -208,6 +289,12 @@ public sealed class LocalJsonStore : IEshopStore
         if (state.Reviews.Any(review => seedReviewIds.Contains(review.Id)))
         {
             throw new JsonException($"The eShop state file contains a review ID already present in seed data: {_stateFile}");
+        }
+
+        var orderIds = state.Orders.Select(order => order.Id).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        if (state.Purchases.Any(purchase => !orderIds.Contains(purchase.OrderId)))
+        {
+            throw new JsonException($"The eShop state file contains a purchase without its order: {_stateFile}");
         }
     }
 
@@ -233,7 +320,14 @@ public sealed class LocalJsonStore : IEshopStore
             }
 
             cancellationToken.ThrowIfCancellationRequested();
-            File.Move(nextFile, _stateFile, overwrite: true);
+            if (File.Exists(_stateFile))
+            {
+                File.Replace(nextFile, _stateFile, destinationBackupFileName: null);
+            }
+            else
+            {
+                File.Move(nextFile, _stateFile);
+            }
         }
         finally
         {
@@ -254,5 +348,8 @@ public sealed class LocalJsonStore : IEshopStore
         public List<ProductReview> Reviews { get; set; } = [];
         [JsonRequired]
         public List<Basket> Baskets { get; set; } = [];
+        public List<PurchaseMarker> Purchases { get; set; } = [];
     }
+
+    private sealed record PurchaseMarker(string Key, string OrderId);
 }

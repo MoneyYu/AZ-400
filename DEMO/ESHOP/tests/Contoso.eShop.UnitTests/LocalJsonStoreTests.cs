@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Text.Json;
 using Contoso.eShop.Core;
 using Contoso.eShop.Infrastructure;
@@ -57,6 +58,130 @@ public sealed class LocalJsonStoreTests
     }
 
     [Fact]
+    public async Task AtomicStateReplacementSucceedsWhileAReaderIsOpen()
+    {
+        using var scope = new EshopTestScope();
+        var store = Open(scope);
+        var product = Assert.IsType<CatalogItem>(await store.GetProductAsync("ESH-001"));
+        await store.SaveProductAsync(product);
+        var statePath = Path.Combine(scope.StateDirectory, "eshop-state.json");
+        await using var reader = LocalJsonStore.OpenStateReadStream(statePath);
+
+        await Open(scope).SaveProductAsync(product with { Name = "Updated with reader open" });
+
+        Assert.Equal("Updated with reader open", (await Open(scope).GetProductAsync(product.Sku))?.Name);
+    }
+
+    [Fact]
+    public async Task WindowsStateReplacementSucceedsWhileAnotherProcessReads()
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        using var scope = new EshopTestScope();
+        var store = Open(scope);
+        var product = Assert.IsType<CatalogItem>(await store.GetProductAsync("ESH-001"));
+        await store.SaveProductAsync(product);
+        var statePath = Path.Combine(scope.StateDirectory, "eshop-state.json");
+        var start = new ProcessStartInfo("powershell.exe")
+        {
+            UseShellExecute = false,
+            RedirectStandardInput = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            CreateNoWindow = true,
+        };
+        start.ArgumentList.Add("-NoProfile");
+        start.ArgumentList.Add("-NonInteractive");
+        start.ArgumentList.Add("-Command");
+        start.ArgumentList.Add(
+            "$reader = [IO.FileStream]::new($env:ESHOP_STATE_FILE, [IO.FileMode]::Open, [IO.FileAccess]::Read, " +
+            "([IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete)); [Console]::WriteLine('ready'); " +
+            "[Console]::In.ReadLine() | Out-Null; $reader.Dispose()");
+        start.Environment["ESHOP_STATE_FILE"] = statePath;
+        using var reader = Process.Start(start) ?? throw new InvalidOperationException("Could not start the reader process.");
+        try
+        {
+            Assert.Equal("ready", await reader.StandardOutput.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(15)));
+
+            await Open(scope).SaveProductAsync(product with { Name = "Updated with another process reading" });
+
+            Assert.Equal("Updated with another process reading", (await store.GetProductAsync(product.Sku))?.Name);
+        }
+        finally
+        {
+            if (!reader.HasExited)
+            {
+                await reader.StandardInput.WriteLineAsync("stop");
+                try
+                {
+                    await reader.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(5));
+                }
+                catch (TimeoutException)
+                {
+                    reader.Kill(entireProcessTree: true);
+                    await reader.WaitForExitAsync();
+                }
+            }
+        }
+    }
+
+    [Fact]
+    public async Task WindowsWriterWaitsForAnotherProcessHoldingTheStateLock()
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        using var scope = new EshopTestScope();
+        using var cancellation = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        var store = Open(scope);
+        await store.GetProductsAsync(cancellation.Token);
+        Directory.CreateDirectory(scope.StateDirectory);
+        var start = new ProcessStartInfo("powershell.exe")
+        {
+            UseShellExecute = false,
+            RedirectStandardInput = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            CreateNoWindow = true,
+        };
+        start.ArgumentList.Add("-NoProfile");
+        start.ArgumentList.Add("-NonInteractive");
+        start.ArgumentList.Add("-Command");
+        start.ArgumentList.Add(
+            "$lock = [IO.FileStream]::new($env:ESHOP_LOCK_FILE, [IO.FileMode]::OpenOrCreate, " +
+            "[IO.FileAccess]::ReadWrite, [IO.FileShare]::None); [Console]::WriteLine('ready'); " +
+            "[Console]::In.ReadLine() | Out-Null; $lock.Dispose()");
+        start.Environment["ESHOP_LOCK_FILE"] = Path.Combine(scope.StateDirectory, ".eshop-state.lock");
+        using var holder = Process.Start(start) ?? throw new InvalidOperationException("Could not start the lock holder.");
+        try
+        {
+            Assert.Equal("ready", await holder.StandardOutput.ReadLineAsync().WaitAsync(cancellation.Token));
+            var write = store.SaveBasketAsync(new Basket("visitor", [new BasketItem("ESH-001", 1)]), cancellation.Token);
+            await Task.Delay(500, cancellation.Token);
+            Assert.False(write.IsCompleted);
+
+            await holder.StandardInput.WriteLineAsync("release");
+            await holder.WaitForExitAsync(cancellation.Token);
+            await write.WaitAsync(cancellation.Token);
+
+            Assert.Single((await store.GetBasketAsync("visitor", cancellation.Token)).Items);
+        }
+        finally
+        {
+            if (!holder.HasExited)
+            {
+                holder.Kill(entireProcessTree: true);
+                await holder.WaitForExitAsync();
+            }
+        }
+    }
+
+    [Fact]
     public async Task NewOrderSequencesContinuePastSeedDataAcrossYears()
     {
         using var scope = new EshopTestScope();
@@ -86,6 +211,83 @@ public sealed class LocalJsonStoreTests
         Assert.Equal(new BasketItem("ESH-001", 2), Assert.Single(saved.Items));
         Assert.Empty(other.Items);
         Assert.Equal("visitor/other", other.Id);
+    }
+
+    [Fact]
+    public async Task LegacyBasketWithoutRevisionCanStillBeReadAndUpdated()
+    {
+        using var scope = new EshopTestScope();
+        Directory.CreateDirectory(scope.StateDirectory);
+        var path = Path.Combine(scope.StateDirectory, "eshop-state.json");
+        await File.WriteAllTextAsync(path,
+            """{"products":[],"orders":[],"reviews":[],"baskets":[{"id":"visitor","items":[{"sku":"ESH-001","quantity":1}]}]}""");
+        var store = Open(scope);
+        var oldBasket = await store.GetBasketAsync("visitor");
+
+        await store.SaveBasketAsync(oldBasket with { Items = [new BasketItem("ESH-001", 2)] });
+
+        var updated = await store.GetBasketAsync("visitor");
+        Assert.Equal(0, oldBasket.Revision);
+        Assert.Equal(1, updated.Revision);
+        Assert.Equal(2, Assert.Single(updated.Items).Quantity);
+    }
+
+    [Fact]
+    public async Task StaleBasketSaveCannotOverwriteANewerMutation()
+    {
+        using var scope = new EshopTestScope();
+        var store = Open(scope);
+        var stale = await store.GetBasketAsync("visitor");
+        await store.SaveBasketAsync(stale with { Items = [new BasketItem("ESH-001", 1)] });
+
+        await Assert.ThrowsAsync<BasketConcurrencyException>(() =>
+            Open(scope).SaveBasketAsync(stale with { Items = [new BasketItem("ESH-002", 1)] }));
+
+        var saved = await store.GetBasketAsync("visitor");
+        Assert.Equal(1, saved.Revision);
+        Assert.Equal("ESH-001", Assert.Single(saved.Items).Sku);
+    }
+
+    [Fact]
+    public async Task ConcurrentStoresReturnOneOrderForTheSamePurchaseKey()
+    {
+        using var scope = new EshopTestScope();
+        var first = Open(scope);
+        await first.SaveBasketAsync(new Basket("visitor", [new BasketItem("ESH-001", 1)]));
+        var basket = await first.GetBasketAsync("visitor");
+        var order = Assert.IsType<Order>(await first.GetOrderAsync("ORD-ESH-2026-0001"));
+
+        var results = await Task.WhenAll(
+            first.PlaceOrderOnceAsync(order, "purchase-one", basket.Id, basket.Revision),
+            Open(scope).PlaceOrderOnceAsync(order, "purchase-one", basket.Id, basket.Revision));
+
+        Assert.Single(results.Select(result => result.Order.Id).Distinct());
+        Assert.Single(results, result => result.Created);
+        var reloaded = Open(scope);
+        Assert.Equal(251, (await reloaded.GetOrdersAsync()).Count);
+        Assert.Equal(results[0].Order.Id, (await reloaded.GetOrderByPurchaseKeyAsync("purchase-one"))?.Id);
+        var cleared = await reloaded.GetBasketAsync(basket.Id);
+        Assert.Empty(cleared.Items);
+        Assert.Equal(basket.Revision + 1, cleared.Revision);
+    }
+
+    [Fact]
+    public async Task PurchaseDoesNotClearABasketWithANewerRevision()
+    {
+        using var scope = new EshopTestScope();
+        var store = Open(scope);
+        await store.SaveBasketAsync(new Basket("visitor", [new BasketItem("ESH-001", 1)]));
+        var purchasedBasket = await store.GetBasketAsync("visitor");
+        await store.SaveBasketAsync(purchasedBasket with { Items = [new BasketItem("ESH-002", 2)] });
+        var order = Assert.IsType<Order>(await store.GetOrderAsync("ORD-ESH-2026-0001"));
+
+        var result = await store.PlaceOrderOnceAsync(order, "older-purchase", purchasedBasket.Id, purchasedBasket.Revision);
+        var current = await store.GetBasketAsync("visitor");
+
+        Assert.True(result.Created);
+        Assert.False(result.BasketCleared);
+        Assert.Equal(purchasedBasket.Revision + 1, current.Revision);
+        Assert.Equal(new BasketItem("ESH-002", 2), Assert.Single(current.Items));
     }
 
     [Fact]

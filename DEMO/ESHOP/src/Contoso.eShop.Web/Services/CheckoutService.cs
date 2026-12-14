@@ -17,7 +17,7 @@ public sealed class CheckoutService(
     VisitorOperationLocks locks)
 {
     private readonly ITimeLimitedDataProtector _protector =
-        protection.CreateProtector("Contoso.eShop.Checkout.v1").ToTimeLimitedDataProtector();
+        protection.CreateProtector("Contoso.eShop.Checkout.v2").ToTimeLimitedDataProtector();
     public CheckoutTicket Begin(HttpContext context, BasketPage basket)
     {
         var visitorId = visitor.GetId(context);
@@ -36,7 +36,7 @@ public sealed class CheckoutService(
             summary.Impression(runId, visitorId, variant);
         }
 
-        return new CheckoutTicket(visitorId, variant, runId, measured, isPreview, "start", Fingerprint(basket), null);
+        return new CheckoutTicket(visitorId, variant, runId, measured, isPreview, "start", basket.Revision, Fingerprint(basket), null);
     }
 
     public string Protect(CheckoutTicket ticket) =>
@@ -55,7 +55,8 @@ public sealed class CheckoutService(
             return ticket is not null &&
                 string.Equals(ticket.VisitorId, visitor.GetId(context), StringComparison.Ordinal) &&
                 ticket.Variant is "VariantA" or "VariantB" &&
-                ticket.Stage is "start" or "review"
+                ticket.Stage is "start" or "review" &&
+                ticket.BasketRevision >= 0
                     ? ticket : null;
         }
         catch (Exception exception) when (exception is CryptographicException or JsonException or FormatException or ArgumentException)
@@ -65,15 +66,40 @@ public sealed class CheckoutService(
     }
 
     public static bool Matches(CheckoutTicket ticket, BasketPage basket) =>
-        basket.Lines.Count > 0 && string.Equals(ticket.BasketFingerprint, Fingerprint(basket), StringComparison.Ordinal);
+        basket.Lines.Count > 0 && ticket.BasketRevision == basket.Revision &&
+        string.Equals(ticket.BasketFingerprint, Fingerprint(basket), StringComparison.Ordinal);
+
+    public async Task<Order?> GetExistingAsync(HttpContext context, CheckoutTicket ticket, CancellationToken cancellationToken)
+    {
+        var key = PurchaseKey(ticket);
+        var existing = await store.GetOrderByPurchaseKeyAsync(key, cancellationToken);
+        if (existing is null)
+        {
+            return null;
+        }
+
+        var result = await store.PlaceOrderOnceAsync(existing, key, ticket.VisitorId, ticket.BasketRevision, cancellationToken);
+        if (result.BasketCleared)
+        {
+            BasketService.SetPromo(context, null);
+        }
+
+        return result.Order;
+    }
 
     public Task<Order?> PlaceAsync(HttpContext context, CheckoutTicket ticket, CheckoutInput input, CancellationToken cancellationToken) =>
         locks.RunAsync<Order?>(ticket.VisitorId, async () =>
         {
+            var existing = await GetExistingAsync(context, ticket, cancellationToken);
+            if (existing is not null)
+            {
+                return existing;
+            }
+
             var basket = await baskets.GetPageAsync(context, cancellationToken);
             if (!Matches(ticket, basket) || basket.Lines.Any(line => line.Quantity > line.Product.StockOnHand))
             {
-                return null;
+                return await GetExistingAsync(context, ticket, cancellationToken);
             }
 
             var lines = basket.Lines.Select(line =>
@@ -83,16 +109,23 @@ public sealed class CheckoutService(
                 new ShippingAddress(input.Line1.Trim(), input.City.Trim(), input.State.Trim(), input.PostalCode.Trim(), input.Country.Trim()),
                 lines, basket.Quote.Subtotal, basket.Quote.Discount, basket.Quote.Tax, basket.Quote.Total,
                 ticket.Variant, ticket.RunId);
-            var added = await store.AddOrderAsync(order, cancellationToken);
-            await store.SaveBasketAsync(new Basket(ticket.VisitorId, []), CancellationToken.None);
-            BasketService.SetPromo(context, null);
-            if (ticket.Measured)
+            var result = await store.PlaceOrderOnceAsync(order, PurchaseKey(ticket), ticket.VisitorId,
+                ticket.BasketRevision, cancellationToken);
+            if (result.BasketCleared)
             {
-                summary.Conversion(ticket.RunId, ticket.VisitorId, ticket.Variant, added.Total);
+                BasketService.SetPromo(context, null);
             }
 
-            return added;
+            if (ticket.Measured && result.Created)
+            {
+                summary.Conversion(ticket.RunId, ticket.VisitorId, ticket.Variant, result.Order.Total);
+            }
+
+            return result.Order;
         }, cancellationToken);
+
+    private static string PurchaseKey(CheckoutTicket ticket) =>
+        Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new { ticket.VisitorId, ticket.BasketRevision })));
 
     private static string Fingerprint(BasketPage basket)
     {

@@ -36,6 +36,7 @@ public sealed record CheckoutTicket(
     bool Measured,
     bool Preview,
     string Stage,
+    long BasketRevision,
     string BasketFingerprint,
     CheckoutInput? Address);
 
