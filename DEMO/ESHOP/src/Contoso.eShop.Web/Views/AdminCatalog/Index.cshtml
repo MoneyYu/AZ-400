@@ -1,0 +1,13 @@
+@model IReadOnlyList<Contoso.eShop.Core.CatalogItem>
+@{
+    ViewData["Title"] = "Admin catalog";
+}
+<section class="page-heading"><div><p class="eyebrow">Classroom administration · no authentication</p><h1>Admin catalog</h1><p>@Model.Count products</p></div><a class="button" href="/Admin/Catalog/Create">Create product</a></section>
+<div class="table-wrap panel">
+    <table><thead><tr><th>SKU</th><th>Name</th><th>Price</th><th>Stock</th><th>Reorder point</th><th>Lead time</th><th></th></tr></thead><tbody>
+    @foreach (var product in Model.OrderBy(item => item.Sku, StringComparer.OrdinalIgnoreCase))
+    {
+        <tr><td>@product.Sku</td><td>@product.Name</td><td>@product.UnitPrice.ToString("C")</td><td>@product.StockOnHand</td><td>@product.ReorderPoint</td><td>@product.LeadTimeDays days</td><td><a asp-action="Edit" asp-route-sku="@product.Sku">Edit</a></td></tr>
+    }
+    </tbody></table>
+</div>

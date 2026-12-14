@@ -1,0 +1,11 @@
+@model CheckoutInput
+<div class="form-grid">
+    <label>Name <input name="Name" value="@Model.Name" maxlength="100" required /></label>
+    <label>Email <input name="Email" value="@Model.Email" type="email" maxlength="254" required /></label>
+    <label>Phone <input name="Phone" value="@Model.Phone" maxlength="32" required /></label>
+    <label>Address <input name="Line1" value="@Model.Line1" maxlength="160" required /></label>
+    <label>City <input name="City" value="@Model.City" maxlength="100" required /></label>
+    <label>State or region <input name="State" value="@Model.State" maxlength="100" required /></label>
+    <label>Postal code <input name="PostalCode" value="@Model.PostalCode" maxlength="24" required /></label>
+    <label>Country <input name="Country" value="@Model.Country" maxlength="100" required /></label>
+</div>

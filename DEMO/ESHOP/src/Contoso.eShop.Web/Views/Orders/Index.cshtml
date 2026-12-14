@@ -1,0 +1,29 @@
+@model OrdersPage
+@{
+    ViewData["Title"] = "Orders";
+}
+<section class="page-heading"><div><p class="eyebrow">Classroom orders</p><h1>Orders</h1></div><p class="count" data-total-count="@Model.Orders.TotalCount">@Model.Orders.TotalCount orders</p></section>
+<form class="filters panel" action="/Orders" method="get">
+    <label>Customer or order ID <input name="query" value="@Model.Query" /></label>
+    <label>Status <select name="status"><option value="">All statuses</option>@foreach (var value in Model.Statuses) { <option value="@value" selected="@(value == Model.Status)">@value</option> }</select></label>
+    <button class="button" type="submit">Search</button>
+</form>
+<div class="table-wrap panel">
+    <table><thead><tr><th>Order</th><th>Date</th><th>Customer</th><th>Status</th><th>Variant</th><th>Total</th></tr></thead><tbody>
+    @foreach (var order in Model.Orders.Items)
+    {
+        <tr data-order-id="@order.Id"><td><a asp-action="Details" asp-route-id="@order.Id">@order.Id</a></td><td>@order.OrderDate.ToString("yyyy-MM-dd")</td><td>@order.CustomerName</td><td>@order.Status</td><td><span class="badge">@order.Variant</span></td><td>@order.Total.ToString("C")</td></tr>
+    }
+    </tbody></table>
+</div>
+@if (Model.Orders.TotalPages > 1)
+{
+    <nav class="pagination" aria-label="Order pages">
+        @if (Model.Orders.Page > 1) { <a rel="prev" asp-action="Index" asp-route-page="@(Model.Orders.Page - 1)" asp-route-query="@Model.Query" asp-route-status="@Model.Status">Previous</a> }
+        @for (var pageNumber = 1; pageNumber <= Model.Orders.TotalPages; pageNumber++)
+        {
+            <a asp-action="Index" asp-route-page="@pageNumber" asp-route-query="@Model.Query" asp-route-status="@Model.Status" aria-current="@(pageNumber == Model.Orders.Page ? "page" : null)">@pageNumber</a>
+        }
+        @if (Model.Orders.Page < Model.Orders.TotalPages) { <a rel="next" asp-action="Index" asp-route-page="@(Model.Orders.Page + 1)" asp-route-query="@Model.Query" asp-route-status="@Model.Status">Next</a> }
+    </nav>
+}

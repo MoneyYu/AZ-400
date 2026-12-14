@@ -1,0 +1,57 @@
+@model ProductDetailsPage
+@{
+    ViewData["Title"] = Model.Product.Name;
+}
+<p><a href="/Catalog">← Back to catalog</a></p>
+<section class="detail-grid panel">
+    <div class="detail-image"><img src="~/img/catalog-placeholder.svg" alt="" /></div>
+    <div>
+        <p class="eyebrow">@Model.Product.Brand · @Model.Product.Category</p>
+        <h1>@Model.Product.Name</h1>
+        <p class="muted">@Model.Product.Sku · @Model.Product.StockOnHand in stock</p>
+        <p>@Model.Product.Description</p>
+        <p class="price">@Model.Product.UnitPrice.ToString("C")</p>
+        <form action="/Basket/Add" method="post" asp-antiforgery="false">
+            @Html.AntiForgeryToken()
+            <input type="hidden" name="sku" value="@Model.Product.Sku" />
+            <label>Quantity <input type="number" name="quantity" value="1" min="1" max="99" /></label>
+            <button type="submit" class="button">Add to basket</button>
+        </form>
+    </div>
+</section>
+<section class="section-gap">
+    <div class="page-heading">
+        <div><h2>Customer reviews</h2><p data-review-count="@Model.Reviews.TotalCount">@(Model.AverageRating?.ToString("0.0") ?? "—") / 5 · @Model.Reviews.TotalCount reviews</p></div>
+    </div>
+    @foreach (var review in Model.Reviews.Items)
+    {
+        <article class="panel review" data-review-id="@review.Id">
+            <strong>@review.Title</strong> <span class="badge">@review.Rating / 5</span>
+            <p>@review.Body</p>
+            <p class="muted">@review.ReviewerName · @review.ReviewDate</p>
+        </article>
+    }
+    @if (Model.Reviews.TotalPages > 1)
+    {
+        <nav class="pagination" aria-label="Review pages">
+            @if (Model.Reviews.Page > 1) { <a rel="prev" asp-action="Details" asp-route-sku="@Model.Product.Sku" asp-route-page="@(Model.Reviews.Page - 1)">Previous</a> }
+            @for (var pageNumber = 1; pageNumber <= Model.Reviews.TotalPages; pageNumber++)
+            {
+                <a asp-action="Details" asp-route-sku="@Model.Product.Sku" asp-route-page="@pageNumber" aria-current="@(pageNumber == Model.Reviews.Page ? "page" : null)">@pageNumber</a>
+            }
+            @if (Model.Reviews.Page < Model.Reviews.TotalPages) { <a rel="next" asp-action="Details" asp-route-sku="@Model.Product.Sku" asp-route-page="@(Model.Reviews.Page + 1)">Next</a> }
+        </nav>
+    }
+</section>
+<section class="panel section-gap">
+    <h2>Write a review</h2>
+    <div asp-validation-summary="All" class="validation"></div>
+    <form id="review-form" action="/Catalog/Details/@Model.Product.Sku/Review" method="post" asp-antiforgery="false" class="form-grid">
+        @Html.AntiForgeryToken()
+        <label>Name <input name="ReviewerName" value="@Model.Review.ReviewerName" maxlength="80" required /></label>
+        <label>Rating <input name="Rating" type="number" value="@(Model.Review.Rating == 0 ? 5 : Model.Review.Rating)" min="1" max="5" required /></label>
+        <label class="wide">Title <input name="Title" value="@Model.Review.Title" maxlength="120" required /></label>
+        <label class="wide">Review <textarea name="Body" maxlength="2000" required>@Model.Review.Body</textarea></label>
+        <button class="button" type="submit">Post review</button>
+    </form>
+</section>

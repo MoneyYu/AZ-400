@@ -1,12 +1,79 @@
-# Contoso eShop foundation
+# Contoso eShop classroom demo
 
-This .NET 10 solution provides the domain, pricing, experiment allocation, and
-local or Azure Table-backed `IEshopStore` for the classroom demo. The Web and
-Public API applications are not included yet.
+This .NET 10 solution includes the server-rendered Web storefront, an
+independently runnable Public API, and the domain, pricing, experiment
+allocation, and local or Azure Table-backed `IEshopStore` they share. It is
+for classroom use: the admin and order pages and API have **no authentication**.
+Do not expose it to untrusted networks or use real customer data.
 
 The immutable JSON files under `sample-data` are the shared seed. Product edits,
 new orders and reviews, and baskets are stored separately and merged with that
-seed. The Infrastructure project copies the seed to build and publish output.
+seed. The seed contains 120 products, 250 orders, and 300 reviews. The
+Infrastructure project copies it to build and publish output.
+
+## Run locally
+
+From the repository root, restore and build as shown under Local validation.
+In each of two PowerShell windows, set the same data and state directories,
+then run one host:
+
+```powershell
+$env:EShop__DataPath = (Resolve-Path .\DEMO\ESHOP).Path
+$env:EShop__StateDataPath = Join-Path $env:EShop__DataPath 'App_Data'
+
+# Window 1: storefront, API, and experiment dashboard
+dotnet run --project .\DEMO\ESHOP\src\Contoso.eShop.Web\Contoso.eShop.Web.csproj -c Release --no-build -- --urls http://127.0.0.1:5210
+
+# Window 2: independent, read-only Public API host
+dotnet run --project .\DEMO\ESHOP\src\Contoso.eShop.PublicApi\Contoso.eShop.PublicApi.csproj -c Release --no-build -- --urls http://127.0.0.1:5211
+```
+
+Open the storefront at `http://127.0.0.1:5210/Catalog`. The Public API exposes
+`/api/catalog`, `/api/catalog/{sku}`, `/api/brands`, `/api/types`,
+`/api/orders`, `/api/orders/{id}`, `/api/reviews/{sku}`, and
+`/api/experiments/summary`. Catalog and orders responses include
+`X-Total-Count`, `X-Page`, `X-Page-Size`, and `X-Total-Pages`; catalog accepts
+`query`, `brand`, `category`, `page`, and `pageSize`. Both hosts expose
+`/api/info`, `/openapi/v1.json`, `/health/live`, `/health/ready`, and
+`/health`. Readiness checks seed data and a nonempty catalog; it also checks
+local state-directory writability or Azure Table reachability, as applicable.
+
+Use only one local Web writer for a shared state directory. The local store's
+lock coordinates instances within a process, **not separate processes**.
+Use Azure storage for a multi-instance deployment.
+
+## Classroom flows
+
+- Catalog pages contain 24 products; product reviews contain 10 per page.
+  Prices and totals are USD and use `en-US` formatting.
+  Add products to the visitor's private cookie-backed basket and use
+  `FREESHIP10` for the Core pricing rule's 10% discount. Despite its name,
+  this code alone does not waive shipping. `FreeShippingBanner` enables free
+  shipping at $150 after discounts; otherwise shipping is $12. Enabling
+  `FlashSaleDiscount` applies the same 10% discount automatically; it does not
+  stack with the promo code.
+- With `CheckoutExperiment:Enabled=false` (default), the
+  `CheckoutV2Experiment` flag selects express checkout; the default local
+  targeting enables it for `beta`. Otherwise checkout is classic and has a
+  shipping step followed by review. When the experiment is enabled, the Core
+  allocator assigns each visitor to Variant A (classic) or B (express) using
+  the run ID and protected visitor ID. A changed basket or quote requires
+  starting checkout again. Checkout and basket operations are serialized per
+  visitor within one Web process, but order creation and basket clearing are
+  not a cross-store transaction or a multi-instance idempotency guarantee.
+- `/Experiments` shows flag values for the selected persona and the live,
+  per-process experiment summary. Preview links `?variant=A` and `?variant=B`
+  are excluded from impression and conversion metrics, including subsequent
+  form submissions. **Placing a preview order still writes an order.** Summary
+  data resets on restart and is not shared with a separate Public API process.
+- The Q4 Release Announcement is always visible. When
+  `DarkLaunchSimilarItems` is enabled, product details compute shadow
+  candidates and emit telemetry without rendering recommendations.
+
+The local feature definitions are in
+`src\Contoso.eShop.Web\featureflags.local.json` and reload when edited.
+They default to off except for the targeted `beta` checkout behavior. The
+`/api/info` snapshot reflects the current persona.
 
 ## Composition and configuration
 
@@ -23,6 +90,12 @@ builder.Services.AddEshopInfrastructure(builder.Configuration, builder.Environme
 | `EShop:DataPath` | Optional data root containing `sample-data`. Without it, the content root and then the output directory are searched. A configured root without all three seed files fails explicitly. |
 | `EShop:StateDataPath` | Optional directory for local mutable state. Defaults to `App_Data` under the configured data root, or under the content root when no data root is configured. Relative paths resolve from the content root. |
 | `EShop:Storage:ConnectionString` | Selects Azure Table storage when nonblank; otherwise the local JSON store is used. Supply secrets through the host's secret configuration, not committed files. |
+| `EShop:FeatureFlagsFile` | Optional path to another local flag JSON file. Relative paths resolve from the host content root; a configured missing file fails explicitly. |
+| `FeatureFlags:<name>` | Boolean value for `FreeShippingBanner`, `FlashSaleDiscount`, `CheckoutV2Experiment`, or `DarkLaunchSimilarItems`. The optional `FeatureTargets:<name>` list enables a flag for named personas. |
+| `CheckoutExperiment:Enabled`, `CheckoutExperiment:RunId` | Turn on the 50/50 experiment and set its run ID (default `checkout-q4-demo`). |
+| `Diagnostics:EnableSimulation` | Defaults to `false`. When `true`, GET or POST `/api/diagnostics/simulate` accepts `fault=http500`, `delayMs` (0–5000), and `statusCode` (200–599). Leave disabled outside a controlled demo. |
+| `App:SlotRole`, `App:CommitSha` | Optional deployment labels for `/api/info`, the footer, and telemetry. A build-stamped Git SHA takes precedence over `App:CommitSha`. |
+| `Telemetry:ConsoleExporter`, `APPLICATIONINSIGHTS_CONNECTION_STRING` | Optional console or Azure Monitor OpenTelemetry export. With neither set, no remote exporter is configured. |
 
 With the standard environment-variable configuration provider, use double
 underscores, for example `EShop__StateDataPath` and
@@ -35,6 +108,15 @@ aside to start fresh; the seed files are not changed. Its lock coordinates
 instances within one process, not multiple processes sharing the same state
 directory.
 
+The Web host stores ASP.NET Core Data Protection keys under the local state
+directory's `keys` subdirectory. With Azure storage configured it creates the
+`eshop-dataprotection` Blob container if needed and shares `keys.xml` there;
+the supplied connection must permit Blob access as well as Table access. These
+classroom keys are not additionally encrypted by the app: restrict access to
+the directory or container and configure appropriate key encryption for a
+production design. Losing the key ring invalidates existing visitor cookies
+and in-progress checkout forms.
+
 The Azure store creates `products`, `orders`, `reviews`, and `baskets` tables
 on demand. Order sequences continue globally across years from the seed and
 stop with an explicit error after `9999`; Azure reserves a sequence atomically
@@ -46,8 +128,15 @@ cannot guarantee rejection of simultaneous caller-supplied duplicate review IDs
 for different product partitions.
 
 `Contoso.eShop.Core` is independently packable and has no Azure dependencies.
-`UseNuGetCorePackage` is defined for later consumers; the package-mode consumer
-is not part of this foundation.
+Web and Infrastructure currently use project references. The
+`UseNuGetCorePackage` property is reserved for a later package-mode consumer;
+it does not yet switch these references.
+
+Custom OpenTelemetry instruments include `eshop.experiment.impression`,
+`eshop.experiment.conversion`, `eshop.order.value`, and
+`eshop.experiment.checkout_duration_ms`; measurements carry the experiment,
+variant, pseudonymous session, slot, version, and Git SHA tags. Treat session
+tags as high-cardinality telemetry and restrict access accordingly.
 
 ## Local validation
 

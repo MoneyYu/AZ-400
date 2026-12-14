@@ -1,0 +1,31 @@
+@model Contoso.eShop.Core.Order
+@{
+    ViewData["Title"] = "Order " + Model.Id;
+    var shipping = Model.Total - Model.Subtotal + Model.Discount - Model.Tax;
+}
+<p><a href="/Orders">← Back to orders</a></p>
+<section class="page-heading"><div><p class="eyebrow">Order details</p><h1>@Model.Id</h1><p>@Model.OrderDate.ToString("yyyy-MM-dd") · @Model.Status · <span class="badge">@Model.Variant</span></p></div></section>
+<div class="detail-grid">
+    <section class="panel">
+        <h2>Items</h2>
+        <div class="table-wrap"><table><thead><tr><th>SKU</th><th>Quantity</th><th>Unit price</th><th>Total</th></tr></thead><tbody>
+        @foreach (var line in Model.LineItems)
+        {
+            <tr data-line-sku="@line.Sku"><td>@line.Sku</td><td>@line.Quantity</td><td>@line.UnitPrice.ToString("C")</td><td>@line.LineTotal.ToString("C")</td></tr>
+        }
+        </tbody></table></div>
+        <div class="totals">
+            <div><span>Subtotal</span><span>@Model.Subtotal.ToString("C")</span></div>
+            <div><span>Discount</span><span>−@Model.Discount.ToString("C")</span></div>
+            <div><span>Tax</span><span>@Model.Tax.ToString("C")</span></div>
+            <div><span>Shipping</span><span>@shipping.ToString("C")</span></div>
+            <div class="grand-total"><span>Total</span><span>@Model.Total.ToString("C")</span></div>
+        </div>
+    </section>
+    <section class="panel">
+        <h2>Ship to</h2>
+        <p>@Model.Contact.Name<br />@Model.ShippingAddress.Line1<br />@Model.ShippingAddress.City, @Model.ShippingAddress.State @Model.ShippingAddress.PostalCode<br />@Model.ShippingAddress.Country</p>
+        <p>@Model.Contact.Email · @Model.Contact.Phone</p>
+        <p class="muted">Experiment run: @Model.ExperimentRunId</p>
+    </section>
+</div>
