@@ -149,6 +149,34 @@ public sealed class LocalJsonStoreTests
     }
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task StateReviewIdsCannotDuplicateSeedReviewIds(bool changeCase)
+    {
+        using var scope = new EshopTestScope();
+        var store = Open(scope);
+        var seedReview = (await store.GetReviewsAsync())[0];
+        var seedPath = Path.Combine(EshopTestScope.SeedDirectory, "reviews.json");
+        var originalSeed = await File.ReadAllTextAsync(seedPath);
+        var duplicate = seedReview with { Id = changeCase ? seedReview.Id.ToLowerInvariant() : seedReview.Id };
+        var contents = JsonSerializer.Serialize(new
+        {
+            products = Array.Empty<CatalogItem>(),
+            orders = Array.Empty<Order>(),
+            reviews = new[] { duplicate },
+            baskets = Array.Empty<Basket>(),
+        }, new JsonSerializerOptions(JsonSerializerDefaults.Web));
+        Directory.CreateDirectory(scope.StateDirectory);
+        var statePath = Path.Combine(scope.StateDirectory, "eshop-state.json");
+        await File.WriteAllTextAsync(statePath, contents);
+
+        await Assert.ThrowsAsync<JsonException>(() => store.GetReviewsAsync());
+        await Assert.ThrowsAsync<JsonException>(() => store.SaveBasketAsync(new Basket("visitor", [])));
+        Assert.Equal(contents, await File.ReadAllTextAsync(statePath));
+        Assert.Equal(originalSeed, await File.ReadAllTextAsync(seedPath));
+    }
+
+    [Theory]
     [InlineData("products")]
     [InlineData("Products")]
     public async Task DuplicateJsonPropertiesCannotSilentlyDiscardSavedState(string duplicateProperty)

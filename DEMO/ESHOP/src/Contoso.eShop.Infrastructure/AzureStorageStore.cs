@@ -76,15 +76,24 @@ public sealed class AzureStorageStore : IEshopStore
     public async Task<Order> AddOrderAsync(Order order, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(order);
+        var writeToken = Guid.NewGuid().ToString("N");
         while (true)
         {
             cancellationToken.ThrowIfCancellationRequested();
             var orders = await GetOrdersAsync(cancellationToken).ConfigureAwait(false);
             var added = order with { Id = OrderIds.Next(order.OrderDate, orders) };
             var entity = TableJson.Serialize(OrdersPartition, OrderKey(added.Id), added);
+            entity["WriteToken"] = writeToken;
             if (await _gateway.TryAddAsync(OrdersTable, entity, cancellationToken).ConfigureAwait(false))
             {
                 return added;
+            }
+
+            var existing = await _gateway.GetAsync(OrdersTable, OrdersPartition, OrderKey(added.Id), cancellationToken).ConfigureAwait(false);
+            if (existing is not null && existing.TryGetValue("WriteToken", out var value) &&
+                value is string existingToken && string.Equals(existingToken, writeToken, StringComparison.Ordinal))
+            {
+                return TableJson.Deserialize<Order>(existing);
             }
         }
     }

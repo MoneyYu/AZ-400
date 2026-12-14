@@ -29,17 +29,21 @@ underscores, for example `EShop__StateDataPath` and
 `EShop__Storage__ConnectionString`.
 
 The local store writes `eshop-state.json` atomically and rejects malformed or
-duplicate state instead of overwriting it. Restore the state file from a backup
-or move the invalid file aside to start fresh; the seed files are not changed.
-Its lock coordinates instances within one process, not multiple processes
-sharing the same state directory.
+duplicate state, including review IDs already present in the seed, instead of
+overwriting it. Restore the state file from a backup or move the invalid file
+aside to start fresh; the seed files are not changed. Its lock coordinates
+instances within one process, not multiple processes sharing the same state
+directory.
 
 The Azure store creates `products`, `orders`, `reviews`, and `baskets` tables
 on demand. Order sequences continue globally across years from the seed and
 stop with an explicit error after `9999`; Azure reserves a sequence atomically
-when concurrent writers add orders. Leave a new review's ID empty to generate a
-GUID. Azure cannot guarantee rejection of simultaneous caller-supplied duplicate
-review IDs for different product partitions.
+when concurrent writers add orders. If an SDK retry reports an existing entity
+after a committed response was lost, a per-call token identifies the original
+order instead of creating another. A caller-initiated retry is a new call and
+is not deduplicated. Leave a new review's ID empty to generate a GUID. Azure
+cannot guarantee rejection of simultaneous caller-supplied duplicate review IDs
+for different product partitions.
 
 `Contoso.eShop.Core` is independently packable and has no Azure dependencies.
 `UseNuGetCorePackage` is defined for later consumers; the package-mode consumer

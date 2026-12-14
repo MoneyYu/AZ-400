@@ -142,7 +142,7 @@ public sealed class LocalJsonStore : IEshopStore
         try
         {
             var seed = await _seed.GetAsync(cancellationToken).ConfigureAwait(false);
-            var state = await ReadStateAsync(cancellationToken).ConfigureAwait(false);
+            var state = await ReadStateAsync(seed, cancellationToken).ConfigureAwait(false);
             return action(seed, state);
         }
         finally
@@ -157,9 +157,9 @@ public sealed class LocalJsonStore : IEshopStore
         try
         {
             var seed = await _seed.GetAsync(cancellationToken).ConfigureAwait(false);
-            var state = await ReadStateAsync(cancellationToken).ConfigureAwait(false);
+            var state = await ReadStateAsync(seed, cancellationToken).ConfigureAwait(false);
             var result = action(seed, state);
-            ValidateState(state);
+            ValidateState(state, seed);
             await WriteStateAsync(state, cancellationToken).ConfigureAwait(false);
             return result;
         }
@@ -169,7 +169,7 @@ public sealed class LocalJsonStore : IEshopStore
         }
     }
 
-    private async Task<LocalState> ReadStateAsync(CancellationToken cancellationToken)
+    private async Task<LocalState> ReadStateAsync(SeedData seed, CancellationToken cancellationToken)
     {
         if (!File.Exists(_stateFile))
         {
@@ -179,11 +179,11 @@ public sealed class LocalJsonStore : IEshopStore
         await using var stream = File.OpenRead(_stateFile);
         var state = await JsonSerializer.DeserializeAsync<LocalState>(stream, StateJsonOptions, cancellationToken).ConfigureAwait(false)
             ?? throw new JsonException($"The eShop state file is invalid: {_stateFile}");
-        ValidateState(state);
+        ValidateState(state, seed);
         return state;
     }
 
-    private void ValidateState(LocalState state)
+    private void ValidateState(LocalState state, SeedData seed)
     {
         if (state.Products is null || state.Orders is null || state.Reviews is null || state.Baskets is null ||
             state.Products.Any(item => item is null || string.IsNullOrWhiteSpace(item.Sku)) ||
@@ -202,6 +202,12 @@ public sealed class LocalJsonStore : IEshopStore
             HasDuplicates(state.Baskets.Select(basket => basket.Id), StringComparer.Ordinal))
         {
             throw new JsonException($"The eShop state file contains duplicate keys: {_stateFile}");
+        }
+
+        var seedReviewIds = seed.Reviews.Select(review => review.Id).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        if (state.Reviews.Any(review => seedReviewIds.Contains(review.Id)))
+        {
+            throw new JsonException($"The eShop state file contains a review ID already present in seed data: {_stateFile}");
         }
     }
 
