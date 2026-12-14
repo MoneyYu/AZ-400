@@ -41,21 +41,43 @@ function Get-DeploymentJob([string] $Text, [string] $Name) {
 }
 
 function Assert-CanaryArtifactOrder([string] $Text) {
-    $job = Get-DeploymentJob $Text 'DeployCanary'
-    $patterns = @(
-        '(?m)^ *- +download: +none *\r?$',
-        '(?m)^ *- +template: +templates/clean-ci-artifact\.yml *\r?$',
-        '(?m)^(?<indent> *)- +download: +ciBuild *\r?\n\k<indent>  artifact: +drop *\r?$',
-        '(?m)^ *- +template: +templates/verify-ci-artifact\.yml *\r?$',
-        '(?m)^ *- +template: +templates/deploy-webapp-slot\.yml *\r?$'
+    $expectations = @(
+        [pscustomobject]@{ Name = 'DeployCanary'; Consumer = 'deploy-webapp-slot.yml' }
+        [pscustomobject]@{ Name = 'Canary10'; Consumer = 'canary-route.yml' }
+        [pscustomobject]@{ Name = 'Canary50'; Consumer = 'canary-route.yml' }
     )
-    $previous = -1
-    foreach ($pattern in $patterns) {
-        $matches = [regex]::Matches($job, $pattern)
-        if ($matches.Count -ne 1 -or $matches[0].Index -le $previous) {
-            throw 'The DeployCanary job must clean, download, verify, then deploy the selected CI artifact.'
+    foreach ($expectation in $expectations) {
+        $job = Get-DeploymentJob $Text $expectation.Name
+        $downloadPattern =
+            '(?m)^(?<indent> *)- +download: +ciBuild *\r?\n' +
+            '(?<options>(?:(?!^\k<indent>- )[^\r\n]*(?:\r?\n|$))*)'
+        $patterns = @(
+            '(?m)^ *- +download: +none *\r?$'
+            '(?m)^ *- +template: +templates/clean-ci-artifact\.yml *\r?$'
+            $downloadPattern
+            '(?m)^ *- +template: +templates/verify-ci-artifact\.yml *\r?$'
+            '(?m)^ *- +template: +templates/' + [regex]::Escape($expectation.Consumer) + ' *\r?$'
+        )
+        $previous = -1
+        $download = $null
+        foreach ($pattern in $patterns) {
+            $matches = [regex]::Matches($job, $pattern)
+            if ($matches.Count -ne 1 -or $matches[0].Index -le $previous) {
+                throw "The $($expectation.Name) job must clean, enable, download, verify, then consume the selected CI artifact."
+            }
+            if ($pattern -eq $downloadPattern) { $download = $matches[0] }
+            $previous = $matches[0].Index
         }
-        $previous = $matches[0].Index
+        if ([regex]::Matches($download.Value, '(?m)^ +artifact: +drop *\r?$').Count -ne 1) {
+            throw "The $($expectation.Name) job must download the drop artifact from ciBuild."
+        }
+        $enabled = [regex]::Matches(
+            $download.Value,
+            '(?im)^ +enabled: *(?<value>[^#\r\n]+?) *(?:#.*)?\r?$')
+        if ($enabled.Count -gt 1 -or
+            ($enabled.Count -eq 1 -and $enabled[0].Groups['value'].Value.Trim() -ine 'true')) {
+            throw "The $($expectation.Name) job must enable its ciBuild download step."
+        }
     }
 }
 
@@ -485,6 +507,83 @@ Describe 'eShop Azure Pipelines delivery contracts' {
         $message = ''
         try { Assert-CanaryArtifactOrder $mutated } catch { $message = $_.Exception.Message }
         $message | Should Match 'DeployCanary job'
+    }
+
+    It 'rejects a disabled CI artifact download in every canary deployment job' {
+        $text = Read-Pipeline '04-cd-canary-progressive.yml'
+        $failures = foreach ($jobName in @('DeployCanary', 'Canary10', 'Canary50')) {
+            $job = Get-DeploymentJob $text $jobName
+            $download = [regex]::Match(
+                $job,
+                '(?m)^(?<indent> *)- +download: +ciBuild *\r?\n\k<indent>  artifact: +drop *\r?\n')
+            if (-not $download.Success) { throw "The $jobName download fixture was not found." }
+            $disabledJob = $job.Replace(
+                $download.Value,
+                $download.Value + $download.Groups['indent'].Value + '  enabled: false' + [Environment]::NewLine)
+            $mutated = $text.Replace($job, $disabledJob)
+            $message = ''
+            try { Assert-CanaryArtifactOrder $mutated } catch { $message = $_.Exception.Message }
+            $message
+        }
+        $failures.Count | Should Be 3
+        $failures -join "`n" | Should Match 'DeployCanary'
+        $failures -join "`n" | Should Match 'Canary10'
+        $failures -join "`n" | Should Match 'Canary50'
+    }
+
+    It 'rejects a disabled CI artifact download after blank or comment lines in every canary job' {
+        $text = Read-Pipeline '04-cd-canary-progressive.yml'
+        $failures = foreach ($jobName in @('DeployCanary', 'Canary10', 'Canary50')) {
+            $job = Get-DeploymentJob $text $jobName
+            $download = [regex]::Match(
+                $job,
+                '(?m)^(?<indent> *)- +download: +ciBuild *\r?\n\k<indent>  artifact: +drop *\r?\n')
+            if (-not $download.Success) { throw "The $jobName download fixture was not found." }
+            $separators = @(
+                [Environment]::NewLine
+                $download.Groups['indent'].Value + '# Keep download options separated.' + [Environment]::NewLine
+            )
+            foreach ($separator in $separators) {
+                $disabledJob = $job.Replace(
+                    $download.Value,
+                    $download.Value + $separator +
+                    $download.Groups['indent'].Value + '  enabled: false' + [Environment]::NewLine)
+                $message = ''
+                try { Assert-CanaryArtifactOrder ($text.Replace($job, $disabledJob)) }
+                catch { $message = $_.Exception.Message }
+                $message
+            }
+        }
+        $failures.Count | Should Be 6
+        foreach ($jobName in @('DeployCanary', 'Canary10', 'Canary50')) {
+            @($failures | Where-Object { $_ -match $jobName }).Count | Should Be 2
+        }
+    }
+
+    It 'rejects verification before the CI artifact download in every canary deployment job' {
+        $text = Read-Pipeline '04-cd-canary-progressive.yml'
+        $failures = foreach ($jobName in @('DeployCanary', 'Canary10', 'Canary50')) {
+            $job = Get-DeploymentJob $text $jobName
+            $download = [regex]::Match(
+                $job,
+                '(?m)^(?<indent> *)- +download: +ciBuild *\r?\n\k<indent>  artifact: +drop *\r?\n')
+            $verify = [regex]::Match(
+                $job,
+                '(?m)^ *- +template: +templates/verify-ci-artifact\.yml *\r?\n')
+            if (-not $download.Success -or -not $verify.Success) {
+                throw "The $jobName artifact fixture was not found."
+            }
+            $reorderedJob = $job.Replace($verify.Value, '')
+            $reorderedJob = $reorderedJob.Replace($download.Value, $verify.Value + $download.Value)
+            $message = ''
+            try { Assert-CanaryArtifactOrder ($text.Replace($job, $reorderedJob)) }
+            catch { $message = $_.Exception.Message }
+            $message
+        }
+        $failures.Count | Should Be 3
+        $failures -join "`n" | Should Match 'DeployCanary'
+        $failures -join "`n" | Should Match 'Canary10'
+        $failures -join "`n" | Should Match 'Canary50'
     }
 
     It 'checks baseline identity before 10 and 50 percent canary routing and has an ungated rollback' {
