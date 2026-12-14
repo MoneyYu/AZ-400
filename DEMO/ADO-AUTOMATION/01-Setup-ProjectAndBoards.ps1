@@ -58,6 +58,11 @@ for ($n = 1; $n -le 6; $n++) {
     $iterations[$name] = Get-OrCreateIteration @common -Name $name -Start $start -Finish $finish
 }
 
+$rootIterationId = $null
+if (-not $DryRun) {
+    $iterRoot = Invoke-AzDoRest @common -Area wit -Resource classificationnodes -Route @('structureGroup=iterations') -Query @('$depth=1')
+    $rootIterationId = [string]$iterRoot.identifier
+}
 $teamAreas = @{
     'Platform Team' = @('Platform','Security')
     'Commerce Team' = @('Storefront','OrderOps')
@@ -67,6 +72,9 @@ foreach ($teamName in @('Platform Team','Commerce Team','Release Engineering')) 
     if ($DryRun) { Write-Host "Plan: map all sprints and assigned areas to $teamName"; continue }
     $teamId = [string]$teams[$teamName].id
     if (-not $teamId) { throw "Team $teamName has no ID." }
+    if ($rootIterationId) {
+        [void](Invoke-AzDo -Organization $Organization -Project $Project -Arguments @('boards','iteration','team','set-backlog-iteration','--team',$teamId,'--id',$rootIterationId,'--output','json'))
+    }
     $existing = @(ConvertFrom-AzJson (Invoke-AzDo -Organization $Organization -Project $Project -Arguments @('boards','iteration','team','list','--team',$teamId,'--output','json')))
     foreach ($n in 1..6) {
         $id = [string]$iterations["Sprint $n"].identifier
@@ -76,10 +84,13 @@ foreach ($teamName in @('Platform Team','Commerce Team','Release Engineering')) 
         }
     }
     $currentAreas = ConvertFrom-AzJson (Invoke-AzDo -Organization $Organization -Project $Project -Arguments @('boards','area','team','list','--team',$teamId,'--output','json'))
+    $hasDefaultArea = -not [string]::IsNullOrWhiteSpace([string]$currentAreas.defaultValue) -and @($currentAreas.values).Count -gt 0
     foreach ($areaName in $teamAreas[$teamName]) {
         $path = "$Project\$areaName"
         if (-not @($currentAreas.values | Where-Object { $_.value -eq $path }).Count) {
-            [void](Invoke-AzDo -Organization $Organization -Project $Project -NoRetry -Arguments @('boards','area','team','add','--team',$teamId,'--path',$path,'--include-sub-areas','true','--output','json'))
+            $areaArgs = @('boards','area','team','add','--team',$teamId,'--path',$path,'--include-sub-areas','true','--output','json')
+            if (-not $hasDefaultArea) { $areaArgs += '--set-as-default'; $hasDefaultArea = $true }
+            [void](Invoke-AzDo -Organization $Organization -Project $Project -NoRetry -Arguments $areaArgs)
         }
     }
 }

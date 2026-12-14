@@ -133,7 +133,7 @@ $checks = @((Invoke-AzDoRest @target -Area PipelinesChecks -Resource configurati
 $approval = Select-Exact @($checks | Where-Object {
     $_.type.id -eq '8c6f20a7-a545-4486-9777-f762fafe0d4d'
 }) 'production approval'
-if (-not $approval -or $approval.settings.requesterCannotBeApprover -ne $false) {
+if (-not $approval -or [bool]$approval.settings.requesterCannotBeApprover -ne $false) {
     throw 'Production approval requesterCannotBeApprover must be false.'
 }
 $branch = Select-Exact @($checks | Where-Object {
@@ -143,7 +143,7 @@ $branch = Select-Exact @($checks | Where-Object {
 if (-not $branch -or $branch.settings.inputs.allowedBranches -cne 'refs/heads/main') {
     throw "Production Branch Control allowedBranches must equal 'refs/heads/main'."
 }
-Write-Host "Production check: Approval requesterCannotBeApprover=$($approval.settings.requesterCannotBeApprover)"
+Write-Host "Production check: Approval requesterCannotBeApprover=$([bool]$approval.settings.requesterCannotBeApprover)"
 Write-Host "Production check: Branch Control allowedBranches=$($branch.settings.inputs.allowedBranches)"
 Write-Host "Variable groups ($($groups.Count)): $($groups.name -join ', ')"
 Write-Host "Environments ($($environments.Count)): $($environments.name -join ', ')"
@@ -169,8 +169,8 @@ if ($pool) {
         -Route @("poolId=$($pool.id)") -Query @('includeCapabilities=true')).value
     foreach ($agent in $agents) {
         $os = $agent.systemCapabilities.'Agent.OS'
-        $sandbox = $agent.userCapabilities.AZ400_SANDBOX -ieq 'true'
-        $carrier = $agent.userCapabilities.OS_CARRIER
+        $sandbox = ($agent.userCapabilities.AZ400_SANDBOX -ieq 'true') -or ($agent.systemCapabilities.AZ400_SANDBOX -ieq 'true')
+        $carrier = if ($agent.userCapabilities.OS_CARRIER) { $agent.userCapabilities.OS_CARRIER } else { $agent.systemCapabilities.OS_CARRIER }
         Write-Host "Agent $($agent.name) enabled=$($agent.enabled) status=$($agent.status) OS=$os sandbox=$sandbox carrier=$carrier"
         if ($agent.enabled -eq $true -and $agent.status -eq 'online' -and $os -ceq 'Linux' -and $sandbox) {
             $linuxReady = $true

@@ -190,7 +190,7 @@ if ($approver -eq [guid]::Empty) {
 }
 $approvalSettings = @{ approvers=@(@{ id=$approver.ToString() }); minRequiredApprovers=1
     requesterCannotBeApprover=$false; executionOrder='anyOrder'; instructions='Confirm the AZ-400 production deployment.' }
-if (-not $approval -or $approval.settings.requesterCannotBeApprover -ne $false -or
+if (-not $approval -or [bool]$approval.settings.requesterCannotBeApprover -ne $false -or
     $approval.settings.minRequiredApprovers -ne 1 -or @($approval.settings.approvers).Count -ne 1 -or
     $approval.settings.approvers[0].id -ne $approver.ToString()) {
     $body = @{ type=@{ id=$approvalType; name='Approval' }; resource=$resource; timeout=1440; settings=$approvalSettings }
@@ -205,8 +205,12 @@ $definitionRef = @{ id='86b05a0c-73e6-4f7d-b3cf-e38f3b39a75b'
 $branch = Select-Exact @($checks | Where-Object {
     $_.type.id -eq $taskType -and $_.settings.definitionRef.id -eq $definitionRef.id
 }) 'production Branch Control Task Check'
-$branchSettings = @{ definitionRef=$definitionRef; inputs=@{
-    allowedBranches='refs/heads/main'; ensureProtectionOfBranch='true'; allowUnknownStatusBranch='false' } }
+$branchSettings = @{
+    definitionRef = $definitionRef
+    displayName = 'Branch control'
+    retryInterval = 0
+    inputs = @{ allowedBranches='refs/heads/main'; ensureProtectionOfBranch='true'; allowUnknownStatusBranch='false' }
+}
 $branchCurrent = $branch -and $branch.settings.inputs.allowedBranches -ceq 'refs/heads/main' -and
     $branch.settings.inputs.ensureProtectionOfBranch -ceq 'true' -and
     $branch.settings.inputs.allowUnknownStatusBranch -ceq 'false'
