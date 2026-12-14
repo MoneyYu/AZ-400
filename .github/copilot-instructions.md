@@ -68,19 +68,23 @@ Build the classroom deployment ZIP through the shared script:
 ### Contoso eShop
 
 ```powershell
-dotnet restore .\DEMO\ESHOP\Contoso.eShop.sln --source <approved-nuget-source>
+# Set $source locally on the workstation; never commit internal registry URLs.
+dotnet restore .\DEMO\ESHOP\Contoso.eShop.sln --source $source
 dotnet build .\DEMO\ESHOP\Contoso.eShop.sln -c Release --no-restore
 dotnet test .\DEMO\ESHOP\Contoso.eShop.sln -c Release --no-build
-.\DEMO\ESHOP\scripts\Build-DeployPackage.ps1 -Version 1.0.0
+.\DEMO\ESHOP\scripts\Build-DeployPackage.ps1 -Version 1.0.0 -RestoreSource $source
 az bicep build --file .\DEMO\ESHOP\infra\bicep\main.bicep --stdout | Out-Null
 ```
 
 ### PowerShell contract and automation tests
 
 ```powershell
-Invoke-Pester -Script .\DEMO\ADO-AUTOMATION\tests\*.Tests.ps1 -EnableExit
-Invoke-Pester -Script .\DEMO\APP\tests\PipelineContract.Tests.ps1 -EnableExit
-Invoke-Pester -Script .\DEMO\ESHOP\tests\PipelineContract.Tests.ps1 -EnableExit
+$r = Invoke-Pester -Script @(
+  '.\DEMO\ADO-AUTOMATION\tests\*.Tests.ps1',
+  '.\DEMO\APP\tests\PipelineContract.Tests.ps1',
+  '.\DEMO\ESHOP\tests\PipelineContract.Tests.ps1'
+) -PassThru
+if ($r.FailedCount) { throw "Pester failed: $($r.FailedCount) test(s)." }
 ```
 
 Validate PowerShell scripts without executing Azure operations:
