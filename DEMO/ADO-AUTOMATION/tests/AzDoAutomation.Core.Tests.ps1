@@ -75,6 +75,96 @@ Describe 'Azure DevOps CLI boundary' {
             $NoProject -and $Arguments -notcontains 'project=project-id'
         }
     }
+
+    It 'normalizes preview versions and ignores empty route and query values' {
+        Mock Invoke-AzDo { '{"value":[]}' }
+        Invoke-AzDoRest -Organization 'https://dev.azure.com/example' -Project P -ProjectId project-id `
+            -OutputDir $TestDrive -Area policy -Resource evaluations -ApiVersion '7.1-preview.1' `
+            -Route @('',$null,'  ') -Query @('',$null,'includeNotApplicable=true') | Out-Null
+
+        Assert-MockCalled Invoke-AzDo -Times 1 -Exactly -ParameterFilter {
+            $Arguments -contains '7.1-preview' -and
+            $Arguments -notcontains '7.1-preview.1' -and
+            @($Arguments | Where-Object { [string]::IsNullOrWhiteSpace($_) }).Count -eq 0
+        }
+    }
+
+    It 'uses direct REST for work-item URLs methods content types and auth' {
+        Mock Invoke-AzDoHttp { [pscustomobject]@{ ok=$true } }
+        Invoke-AzDoRest -Organization 'https://dev.azure.com/example' -Project P -ProjectId project-id `
+            -OutputDir $TestDrive -Area wit -Resource workitems -Route @('') -AuthHeader 'Basic test-auth' `
+            -Query @('ids=1,2','$expand=Relations') | Out-Null
+        $body = @(@{ op='add'; path='/fields/System.State'; value='Active' })
+        Invoke-AzDoRest -Organization 'https://dev.azure.com/example' -Project P -ProjectId project-id `
+            -OutputDir $TestDrive -Area wit -Resource workitems -Method PATCH -Route @('id=42') `
+            -MediaType 'application/json-patch+json' -AuthHeader 'Basic test-auth' -Body $body | Out-Null
+
+        Assert-MockCalled Invoke-AzDoHttp -Times 1 -Exactly -ParameterFilter {
+            $Uri -ceq 'https://dev.azure.com/example/project-id/_apis/wit/workitems?api-version=7.1&ids=1,2&$expand=Relations' -and
+            $Method -eq 'GET' -and $ContentType -eq 'application/json' -and $AuthHeader -eq 'Basic test-auth'
+        }
+        Assert-MockCalled Invoke-AzDoHttp -Times 1 -Exactly -ParameterFilter {
+            $Uri -ceq 'https://dev.azure.com/example/project-id/_apis/wit/workitems/42?api-version=7.1' -and
+            $Method -eq 'PATCH' -and $ContentType -eq 'application/json-patch+json' -and
+            $AuthHeader -eq 'Basic test-auth' -and $Body[0].path -eq '/fields/System.State'
+        }
+    }
+
+    It 'uses direct REST for pull-request URLs methods content types and auth' {
+        Mock Invoke-AzDoHttp { [pscustomobject]@{ id=1 } }
+        Invoke-AzDoRest -Organization 'https://dev.azure.com/example' -Project P -ProjectId project-id `
+            -OutputDir $TestDrive -Area git -Resource pullrequests -Method POST `
+            -Route @('repositoryId=repo-id') -AuthHeader 'Bearer test-token' -Body @{ title='PR' } | Out-Null
+        Invoke-AzDoRest -Organization 'https://dev.azure.com/example' -Project P -ProjectId project-id `
+            -OutputDir $TestDrive -Area git -Resource pullrequests -Method PATCH `
+            -Route @('repositoryId=repo-id','pullRequestId=9') -AuthHeader 'Bearer test-token' `
+            -Body @{ status='completed' } | Out-Null
+
+        Assert-MockCalled Invoke-AzDoHttp -Times 1 -Exactly -ParameterFilter {
+            $Uri -ceq 'https://dev.azure.com/example/project-id/_apis/git/repositories/repo-id/pullrequests?api-version=7.1' -and
+            $Method -eq 'POST' -and $ContentType -eq 'application/json' -and
+            $AuthHeader -eq 'Bearer test-token' -and $Body.title -eq 'PR'
+        }
+        Assert-MockCalled Invoke-AzDoHttp -Times 1 -Exactly -ParameterFilter {
+            $Uri -ceq 'https://dev.azure.com/example/project-id/_apis/git/repositories/repo-id/pullrequests/9?api-version=7.1' -and
+            $Method -eq 'PATCH' -and $Body.status -eq 'completed'
+        }
+    }
+
+    It 'plans direct REST without starting HTTP' {
+        $script:directDryRunHttp = $false
+        Mock Invoke-AzDoHttp { $script:directDryRunHttp = $true }
+        Invoke-AzDoRest -Organization 'https://dev.azure.com/example' -Project P -ProjectId project-id `
+            -OutputDir $TestDrive -Area wit -Resource workitems -Method GET -Route @('id=42') `
+            -AuthHeader 'Bearer dry-run' -DryRun
+        $script:directDryRunHttp | Should Be $false
+    }
+
+    It 'uses explicit auth then PAT then one cached Entra bearer token' {
+        $oldHeader = $env:AZ400_REST_AUTH_HEADER
+        $oldPat = $env:AZURE_DEVOPS_EXT_PAT
+        $script:AzDoRestAuthHeader = $null
+        try {
+            $env:AZ400_REST_AUTH_HEADER = 'Bearer explicit'
+            $env:AZURE_DEVOPS_EXT_PAT = 'ignored'
+            Get-AzDoRestAuthHeader | Should Be 'Bearer explicit'
+
+            $env:AZ400_REST_AUTH_HEADER = $null
+            Get-AzDoRestAuthHeader | Should Be ("Basic " +
+                [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes(':ignored')))
+
+            $env:AZURE_DEVOPS_EXT_PAT = $null
+            $script:AzDoRestAuthHeader = $null
+            Mock Get-AzDoAccessToken { 'cached-token' }
+            Get-AzDoRestAuthHeader | Should Be 'Bearer cached-token'
+            Get-AzDoRestAuthHeader | Should Be 'Bearer cached-token'
+            Assert-MockCalled Get-AzDoAccessToken -Times 1 -Exactly
+        } finally {
+            $env:AZ400_REST_AUTH_HEADER = $oldHeader
+            $env:AZURE_DEVOPS_EXT_PAT = $oldPat
+            $script:AzDoRestAuthHeader = $null
+        }
+    }
 }
 
 Describe 'Seed helpers and target safety' {
@@ -120,6 +210,7 @@ Describe 'Seed helpers and target safety' {
         try {
             [IO.File]::WriteAllText((Join-Path $fixture 'lib\AzDoCli.ps1'), @'
 function Assert-AzDoTarget {}
+function Get-AzDoRestAuthHeader { 'Basic fixture-auth' }
 function ConvertFrom-AzJson { param([string]$Json) $Json | ConvertFrom-Json -Depth 100 }
 function Escape-WiqlLiteral { param([string]$Value) $Value.Replace("'", "''") }
 function Write-TestEvent {
@@ -158,7 +249,7 @@ function New-AzDoWorkItemPatch {
     if ($ParentId) { [pscustomobject]@{ op='add'; path='/relations/-'; value=@{ url="$Organization/_apis/wit/workItems/$ParentId" } } }
 }
 function Invoke-AzDoRest {
-    param($Organization,$Project,$ProjectId,$Area,$Resource,$Method='GET',$Route=@(),$Query=@(),$ApiVersion,$Body,$MediaType,$OutputDir,[switch]$DryRun,[switch]$NoRetry,[switch]$OrgLevel)
+    param($Organization,$Project,$ProjectId,$Area,$Resource,$Method='GET',$Route=@(),$Query=@(),$ApiVersion,$Body,$MediaType,$OutputDir,$AuthHeader,[switch]$DryRun,[switch]$NoRetry,[switch]$OrgLevel)
     if ($Area -eq 'wit' -and $Resource -eq 'wiql') {
         Write-TestEvent @{ kind='wiql'; query=$Body.query }
         return @{ workItems=@(1..300 | ForEach-Object { @{ id=$_ } }) }
@@ -254,8 +345,8 @@ Add-Content $env:AZ400_CORE_SPLIT_LOG "verify|$Project|$Scenario|$AgentPoolName"
             $calls = @(Get-Content $env:AZ400_CORE_SPLIT_LOG)
             $calls -ccontains 'repo|EXAMPLE-OrderOps|NorthwindOrderOps|Custom-Pool' | Should Be $true
             $calls -ccontains 'repo|EXAMPLE-eShop|ContosoEShop|Custom-Pool' | Should Be $true
-            $calls -ccontains 'verify|EXAMPLE-OrderOps|NorthwindOrderOps|Custom-Pool' | Should Be $true
-            $calls -ccontains 'verify|EXAMPLE-eShop|ContosoEShop|Custom-Pool' | Should Be $true
+            $calls -ccontains 'verify|EXAMPLE-OrderOps|NorthwindOrderOps|Custom-Pool' | Should Be $false
+            $calls -ccontains 'verify|EXAMPLE-eShop|ContosoEShop|Custom-Pool' | Should Be $false
             (Get-Content (Join-Path $fixture 'output\EXAMPLE-OrderOps\work-item-map.json') -Raw | ConvertFrom-Json).scenario |
                 Should Be NorthwindOrderOps
             (Get-Content (Join-Path $fixture 'output\EXAMPLE-eShop\work-item-map.json') -Raw | ConvertFrom-Json).scenario |

@@ -60,6 +60,6 @@ foreach ($scenarioName in $selected) {
     }
     if (-not $SkipPipelines) {
         & (Join-Path $PSScriptRoot '04-Setup-PipelinesAndEnvs.ps1') @delivery -WorkItemMap $map -ProductionApproverId $ProductionApproverId
+        & (Join-Path $PSScriptRoot '05-Verify-AzDoDemo.ps1') @delivery
     } else { Write-Host "Skipping pipeline, environment, feed, policy, and live PR setup for $targetProject." }
-    & (Join-Path $PSScriptRoot '05-Verify-AzDoDemo.ps1') @delivery
 }

@@ -66,7 +66,7 @@ function New-DeliveryState {
             @{ name='refs/heads/demo/vulnerable-dep-pr' })
         pool=$null; pools=@(); queue=$null; authorization=@{ allPipelines=@{ authorized=$false } }
         folders=@(); groups=@(); environments=@(); checks=@(); feed=$null; definitions=$definitions
-        policies=@(); workItems=$workItems; queuedPr=$null; deletedProject=$null
+        policies=@(); workItems=$workItems; queuedPr=$null; deletedProject=$null; deletedItems=@()
         agents=@(
             @{ id=1; name='linux'; enabled=$true; status='online'
                 systemCapabilities=@{ 'Agent.OS'='Linux' }; userCapabilities=@{ AZ400_SANDBOX='true'; OS_CARRIER='WSLC' } },
@@ -92,7 +92,7 @@ function Read-DeliveryEvents {
 Describe 'ADO delivery contracts with PowerShell doubles' {
     BeforeAll {
         $script:deliveryRoot = Join-Path $PSScriptRoot ('.delivery-' + [guid]::NewGuid().ToString('N'))
-        [void](New-Item -ItemType Directory -Force -Path (Join-Path $script:deliveryRoot 'ADO\lib'),(Join-Path $script:deliveryRoot 'APP'),
+        [void](New-Item -ItemType Directory -Force -Path (Join-Path $script:deliveryRoot 'ADO\lib'),(Join-Path $script:deliveryRoot 'ADO\agent'),(Join-Path $script:deliveryRoot 'APP'),
             (Join-Path $script:deliveryRoot 'repo\ADO\lib'),(Join-Path $script:deliveryRoot 'repo\APP\scripts'))
         foreach ($name in @('04-Setup-PipelinesAndEnvs.ps1','05-Verify-AzDoDemo.ps1','Reset-Az400Demo.ps1')) {
             Copy-Item (Join-Path $automation $name) (Join-Path $script:deliveryRoot 'ADO')
@@ -108,13 +108,18 @@ Copy-Item (Join-Path (Split-Path -Parent $PSScriptRoot) 'azure-pipelines\*.yml')
     (Join-Path $Destination 'azure-pipelines') -Force
 [IO.File]::WriteAllText((Join-Path $Destination 'Northwind.OrderOps.sln'), 'fixture', [Text.UTF8Encoding]::new($false))
 '@)
+        [IO.File]::WriteAllText((Join-Path $script:deliveryRoot 'ADO\agent\Stop-SelfHostedAgent.ps1'), @'
+param($Carrier,$ContainerId,$ContainerName,$ResourceGroup)
+[pscustomobject]@{ kind='stop'; carrier=$Carrier; containerId=$ContainerId; containerName=$ContainerName } |
+    ConvertTo-Json -Compress | Add-Content $env:AZ400_DELIVERY_TEST_LOG
+'@)
         [IO.File]::WriteAllText((Join-Path $script:deliveryRoot 'ADO\lib\AzDoCli.ps1'), @'
 function Read-TestState { Get-Content $env:AZ400_DELIVERY_TEST_STATE -Raw | ConvertFrom-Json }
 function Save-TestState { param($State) $State | ConvertTo-Json -Depth 60 | Set-Content $env:AZ400_DELIVERY_TEST_STATE }
 function Add-TestEvent {
-    param($Area,$Resource,$Method,$OrgLevel,$Route,$Query,$Body,$Arguments,$Kind='rest')
+    param($Area,$Resource,$Method,$OrgLevel,$Route,$Query,$Body,$Arguments,$ApiVersion,$Kind='rest')
     [pscustomobject]@{ kind=$Kind; area=$Area; resource=$Resource; method=$Method; orgLevel=[bool]$OrgLevel
-        route=$Route; query=$Query; body=$Body; arguments=$Arguments } |
+        route=$Route; query=$Query; body=$Body; arguments=$Arguments; apiVersion=$ApiVersion } |
         ConvertTo-Json -Depth 60 -Compress | Add-Content $env:AZ400_DELIVERY_TEST_LOG
 }
 function Assert-AzDoTarget {}
@@ -191,8 +196,8 @@ function Invoke-AzDo {
 }
 function Invoke-AzDoRest {
     param($Organization,$Project,[string]$ProjectId,$Area,$Resource,$Method='GET',$Route=@(),$Query=@(),$ApiVersion='7.1',
-        $Body,$MediaType,$OutputDir,[switch]$DryRun,[switch]$NoRetry,[switch]$OrgLevel)
-    Add-TestEvent -Area $Area -Resource $Resource -Method $Method -OrgLevel $OrgLevel -Route $Route -Query $Query -Body $Body
+        $Body,$MediaType,$OutputDir,$AuthHeader,[switch]$DryRun,[switch]$NoRetry,[switch]$OrgLevel)
+    Add-TestEvent -Area $Area -Resource $Resource -Method $Method -OrgLevel $OrgLevel -Route $Route -Query $Query -Body $Body -ApiVersion $ApiVersion
     $state = Read-TestState
     switch ("$Area/$Resource") {
         'git/repositories' { return @{ value=@($state.repo) } }
@@ -259,7 +264,7 @@ function Invoke-AzDoRest {
             return @{ value=@($state.feed) }
         }
         'build/definitions' { return @{ value=@($state.definitions) } }
-        'identity/identities' { return @{ value=@([pscustomobject]@{ id='group-id'; isContainer=$true; providerDisplayName="[$($state.project.name)]\Project Administrators" }) } }
+        'IMS/Identities' { return @{ value=@([pscustomobject]@{ id='33333333-3333-3333-3333-333333333333'; isContainer=$true; providerDisplayName="[$($state.project.name)]\Project Administrators" }) } }
         'policy/configurations' {
             if ($Method -in @('POST','PUT')) {
                 $id=200+@($state.policies).Count
@@ -272,9 +277,10 @@ function Invoke-AzDoRest {
             $prId=[int](($Query[0] -split '/')[-1])
             $scanId=($state.definitions | Where-Object { $_.name -eq '07-sec-devsecops' }).id
             $scanPolicy=$state.policies | Where-Object { $_.settings.buildDefinitionId -eq $scanId }
-            $status=if ($state.queuedPr -and $prId -eq $state.queuedPr) { 'rejected' } else { if ($prId -gt 10) { 'notStarted' } else { 'approved' } }
-            return @{ value=@([pscustomobject]@{ evaluationId='11111111-1111-1111-1111-111111111111'; artifactId=$Query[0].Substring(11)
-                status=$status; context=@{ buildId=$null }; configuration=@{ id=$scanPolicy.id; settings=@{ buildDefinitionId=$scanId; displayName='Scan 07' } } }) }
+            $status=if ($state.queuedPr -and $prId -eq $state.queuedPr) { 'rejected' } else { if ($prId -gt 10) { 'queued' } else { 'approved' } }
+            $artifact = "vstfs:///CodeReview/CodeReviewId/$($state.project.id)%2f$prId"
+            return @{ value=@([pscustomobject]@{ evaluationId='11111111-1111-1111-1111-111111111111'; artifactId=$artifact
+                status=$status; context=@{ buildId=0 }; configuration=@{ id=$scanPolicy.id; settings=@{ buildDefinitionId=$scanId; displayName='Scan 07' } } }) }
         }
         'distributedtask/agents' { return @{ value=@($state.agents) } }
         'wit/wiql' {
@@ -289,6 +295,11 @@ function Invoke-AzDoRest {
             $idPart=($Route | Where-Object { $_ -like 'id=*'} | Select-Object -First 1)
             if ($idPart) {
                 $id=[int]($idPart -replace '^id=','')
+                if ($Method -eq 'DELETE') {
+                    $state.deletedItems=@($state.deletedItems)+$id
+                    Save-TestState $state
+                    return
+                }
                 return @($state.workItems | Where-Object { $_.id -eq $id })[0]
             }
             return @{ value=@($state.workItems) }
@@ -367,8 +378,7 @@ function Invoke-AzDoRest {
     It 'creates the org pool and project queue then uses the real Task Check payload' {
         & (Join-Path $script:deliveryRoot 'ADO\04-Setup-PipelinesAndEnvs.ps1') `
             -Organization 'https://dev.azure.com/example' -Project P -Scenario NorthwindOrderOps `
-            -WorkItemMap $script:map -ProductionApproverId 22222222-2222-2222-2222-222222222222 `
-            -AgentPoolName E2E-Custom-Pool | Out-Null
+            -WorkItemMap $script:map -AgentPoolName E2E-Custom-Pool | Out-Null
         $state = Read-DeliveryState
         $state.pool.name | Should Be 'E2E-Custom-Pool'
         $state.pool.autoProvision | Should Be $false
@@ -389,6 +399,10 @@ function Invoke-AzDoRest {
         @((Read-DeliveryEvents) | Where-Object {
             $_.area -eq 'distributedtask' -and $_.resource -eq 'queues' -and $_.method -eq 'POST'
         } | Where-Object { $_.orgLevel -eq $false }).Count | Should Be 1
+        $ims = (Read-DeliveryEvents) | Where-Object { $_.area -eq 'IMS' -and $_.resource -eq 'Identities' }
+        @($ims).Count | Should Be 1
+        $ims[0].apiVersion | Should Be '7.1-preview'
+        @((Read-DeliveryEvents) | Where-Object { $_.apiVersion -eq '7.1-preview.1' }).Count | Should Be 0
     }
 
     It 'creates live PR one and draft PR two and explicitly queues scan seven' {
@@ -401,6 +415,10 @@ function Invoke-AzDoRest {
         $green.isDraft | Should Be $false
         $red.isDraft | Should Be $true
         $state.queuedPr | Should Be $red.pullRequestId
+        $evaluation = (Read-DeliveryEvents) | Where-Object {
+            $_.area -eq 'policy' -and $_.resource -eq 'evaluations'
+        } | Select-Object -First 1
+        $evaluation.apiVersion | Should Be '7.1-preview'
         $queue = (Read-DeliveryEvents) | Where-Object {
             $_.kind -eq 'cli' -and $_.arguments -contains 'queue'
         } | Select-Object -First 1
@@ -413,6 +431,7 @@ function Invoke-AzDoRest {
             -Organization 'https://dev.azure.com/example' -Project P -Scenario NorthwindOrderOps `
             -WorkItemMap $script:map -ProductionApproverId 22222222-2222-2222-2222-222222222222 `
             -AgentPoolName E2E-Custom-Pool | Out-Null
+        Remove-Item -LiteralPath $env:AZ400_DELIVERY_TEST_LOG -Force -ErrorAction SilentlyContinue
         $output = & (Join-Path $script:deliveryRoot 'ADO\05-Verify-AzDoDemo.ps1') `
             -Organization 'https://dev.azure.com/example' -Project P -Scenario NorthwindOrderOps `
             -AgentPoolName E2E-Custom-Pool 6>&1 | Out-String
@@ -420,6 +439,12 @@ function Invoke-AzDoRest {
         $output | Should Match 'Scenario work items: 5'
         $output | Should Match 'Sprint 5 Remaining Work: 8 hours'
         $output | Should Match 'allowedBranches=refs/heads/main'
+        $output | Should Match 'PR #2.*Scan 07=rejected'
+        $evaluationVersions = @((Read-DeliveryEvents) | Where-Object {
+            $_.area -eq 'policy' -and $_.resource -eq 'evaluations'
+        } | ForEach-Object apiVersion)
+        $evaluationVersions.Count | Should Be 2
+        @($evaluationVersions | Where-Object { $_ -ne '7.1-preview' }).Count | Should Be 0
 
         $state = Read-DeliveryState
         $branch = $state.checks | Where-Object { $_.settings.definitionRef.id -eq '86b05a0c-73e6-4f7d-b3cf-e38f3b39a75b' }
@@ -448,5 +473,30 @@ function Invoke-AzDoRest {
         & $reset -Organization 'https://dev.azure.com/example' -Project P -Scenario NorthwindOrderOps `
             -DeleteProject -Confirm:$false
         (Read-DeliveryState).deletedProject | Should Be '11111111-2222-3333-4444-555555555555'
+    }
+
+    It 'cleans only exact scenario seed tags and forwards sandbox container identity' {
+        $state = Read-DeliveryState
+        $state.workItems += [pscustomobject]@{ id=99; fields=@{
+            'System.Tags'='az400-demo; az400-seed:ContosoEShop:HERO-FEATURE'; 'System.TeamProject'='P'
+        }; relations=@() }
+        Save-DeliveryState $state
+        $reset = Join-Path $script:deliveryRoot 'ADO\Reset-Az400Demo.ps1'
+        & $reset -Organization 'https://dev.azure.com/example' -Project P -Scenario NorthwindOrderOps `
+            -CleanWorkItems -Confirm:$false
+        (Read-DeliveryState).deletedItems -join ',' | Should Be '21,22,23,24,31'
+        $wiql = (Read-DeliveryEvents) | Where-Object { $_.area -eq 'wit' -and $_.resource -eq 'wiql' } |
+            Select-Object -First 1
+        ([string]$wiql.body.query) | Should Match "CONTAINS 'az400-demo'"
+        ([string]$wiql.body.query) | Should Not Match 'az400-seed'
+
+        Remove-Item -LiteralPath $env:AZ400_DELIVERY_TEST_LOG -Force -ErrorAction SilentlyContinue
+        & $reset -Organization 'https://dev.azure.com/example' -Project P -Scenario NorthwindOrderOps `
+            -StopSandboxAgent WSLC -ContainerId container-123 -ContainerName agent-one -Confirm:$false
+        $stop = (Read-DeliveryEvents | Select-Object -First 1)
+        $stop.kind | Should Be 'stop'
+        $stop.carrier | Should Be 'WSLC'
+        $stop.containerId | Should Be 'container-123'
+        $stop.containerName | Should Be 'agent-one'
     }
 }

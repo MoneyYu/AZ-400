@@ -9,7 +9,9 @@ param(
     [switch]$DeleteProject,
     [switch]$AllowExistingProject,
     [ValidateSet('WSLC','Docker','ACI','WindowsSandbox')][string]$StopSandboxAgent,
-    [string]$AgentResourceGroup
+    [string]$AgentResourceGroup,
+    [string]$ContainerId,
+    [string]$ContainerName
 )
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'lib\AzDoCli.ps1')
@@ -30,6 +32,8 @@ if ($StopSandboxAgent -and $PSCmdlet.ShouldProcess($display,"Stop/remove the $St
     }
     $stopArgs = @{ Carrier=$StopSandboxAgent }
     if ($AgentResourceGroup) { $stopArgs.ResourceGroup = $AgentResourceGroup }
+    if ($ContainerId) { $stopArgs.ContainerId = $ContainerId }
+    if ($ContainerName) { $stopArgs.ContainerName = $ContainerName }
     & $stopScript @stopArgs
 }
 $clean = $CleanWorkItems -and $PSCmdlet.ShouldProcess($display,'Recycle exact AZ-400 scenario work items')
@@ -49,13 +53,18 @@ if ($delete) {
 }
 
 $wiql = Invoke-AzDoRest @target -Area wit -Resource wiql -Method POST `
-    -Body @{ query="$(New-AzDoSeedWiql -Project $Project) AND [System.Tags] CONTAINS 'az400-seed:${Scenario}:'" }
+    -Body @{ query=(New-AzDoSeedWiql -Project $Project) }
 $ids = @($wiql.workItems | ForEach-Object { [int]$_.id } | Where-Object { $_ -gt 0 } | Sort-Object -Unique)
 $items = @()
 for ($index = 0; $index -lt $ids.Count; $index += 200) {
     $batch = @($ids[$index..([Math]::Min($index + 199,$ids.Count - 1))])
     $page = Invoke-AzDoRest @target -Area wit -Resource workitems -Query @("ids=$($batch -join ',')")
-    $items += @($page.value)
+    $items += @($page.value | Where-Object {
+        $tags = @($_.fields.'System.Tags' -split ';' | ForEach-Object { $_.Trim() })
+        $tags -ccontains 'az400-demo' -and @($tags | Where-Object {
+            $_.StartsWith("az400-seed:${Scenario}:",[StringComparison]::Ordinal)
+        }).Count -gt 0
+    })
 }
 foreach ($item in $items) {
     [void](Invoke-AzDoRest @target -Area wit -Resource workitems -Route @("id=$($item.id)") `

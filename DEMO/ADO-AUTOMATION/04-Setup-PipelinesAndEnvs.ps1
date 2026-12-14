@@ -74,8 +74,8 @@ function Get-Evaluations {
     param([int]$PrId)
     $artifact = "vstfs:///CodeReview/CodeReviewId/$($target.ProjectId)/$PrId"
     (Invoke-AzDoRest @target -Area policy -Resource evaluations `
-        -Query @("artifactId=$artifact",'includeNotApplicable=true')).value |
-        Where-Object { $_.artifactId -ceq $artifact }
+        -ApiVersion '7.1-preview' -Query @("artifactId=$artifact",'includeNotApplicable=true')).value |
+        Where-Object { [uri]::UnescapeDataString([string]$_.artifactId) -ieq $artifact }
 }
 
 if (-not $WorkItemMap -or $WorkItemMap.organization -cne $Organization -or $WorkItemMap.project -cne $Project -or
@@ -130,21 +130,21 @@ if ([int]$queue.id -le 0 -or $queue.pool.id -ne $pool.id) {
 }
 $permissionRoute = @('resourceType=queue',"resourceId=$($queue.id)")
 $permission = Invoke-AzDoRest @target -Area pipelinePermissions -Resource pipelinePermissions `
-    -Route $permissionRoute -ApiVersion '7.1-preview.1'
+    -Route $permissionRoute -ApiVersion '7.1-preview'
 if ($permission.allPipelines.authorized -ne $true) {
     [void](Invoke-AzDoRest @target -Area pipelinePermissions -Resource pipelinePermissions `
-        -Route $permissionRoute -ApiVersion '7.1-preview.1' -Method PATCH -NoRetry `
+        -Route $permissionRoute -ApiVersion '7.1-preview' -Method PATCH -NoRetry `
         -Body @{ allPipelines=@{ authorized=$true } })
 }
 
-$folders = (Invoke-AzDoRest @target -Area build -Resource folders -ApiVersion '7.1-preview.1').value
+$folders = (Invoke-AzDoRest @target -Area build -Resource folders -ApiVersion '7.1-preview').value
 foreach ($folder in @('\CI','\CD-Strategies','\IaC-Security-Packages')) {
     if ($folder -cnotin @($folders.path)) {
-        [void](Invoke-AzDoRest @target -Area build -Resource folders -ApiVersion '7.1-preview.1' `
+        [void](Invoke-AzDoRest @target -Area build -Resource folders -ApiVersion '7.1-preview' `
             -Method PUT -NoRetry -Query @("path=$folder") -Body @{ path=$folder })
     }
 }
-$groups = (Invoke-AzDoRest @target -Area distributedtask -Resource variablegroups -ApiVersion '7.1-preview.1').value
+$groups = (Invoke-AzDoRest @target -Area distributedtask -Resource variablegroups -ApiVersion '7.1-preview').value
 $groupSpecs = @{
     'AZ400-Deployment'=@{ azureServiceConnection='<azure-service-connection>'; resourceGroup='<resource-group>'; containerRegistry='<acr-name>' }
     'AZ400-Packages'=@{ feedName=$spec.Feed; organizationUrl=$Organization; project=$Project }
@@ -155,7 +155,7 @@ foreach ($groupName in $groupSpecs.Keys) {
     foreach ($pair in $groupSpecs[$groupName].GetEnumerator()) {
         $variables[$pair.Key] = @{ value=$pair.Value; isSecret=$false }
     }
-    [void](Invoke-AzDoRest @target -Area distributedtask -Resource variablegroups -ApiVersion '7.1-preview.1' `
+    [void](Invoke-AzDoRest @target -Area distributedtask -Resource variablegroups -ApiVersion '7.1-preview' `
         -Method POST -NoRetry -Body @{ name=$groupName; type='Vsts'; variables=$variables
             variableGroupProjectReferences=@(@{ name=$groupName; projectReference=@{ id=$target.ProjectId; name=$Project } }) })
 }
@@ -171,7 +171,7 @@ foreach ($name in @('dev','staging','canary','canary-rollback','production','aks
     if ($name -eq 'production') { $production = $environment }
 }
 
-$checks = (Invoke-AzDoRest @target -Area PipelinesChecks -Resource configurations -ApiVersion '7.1-preview.1' `
+$checks = (Invoke-AzDoRest @target -Area PipelinesChecks -Resource configurations -ApiVersion '7.1-preview' `
     -Query @('resourceType=environment',"resourceId=$($production.id)",'$expand=settings')).value
 $resource = @{ id=[string]$production.id; name=$production.name; type='environment' }
 $approvalType = '8c6f20a7-a545-4486-9777-f762fafe0d4d'
@@ -182,7 +182,7 @@ if ($approver -eq [guid]::Empty -and $approval.settings.approvers.Count) {
 }
 if ($approver -eq [guid]::Empty) {
     $groupName = "[$Project]\Project Administrators"
-    $identities = Invoke-AzDoRest @target -Area identity -Resource identities -ApiVersion '7.1-preview.1' `
+    $identities = Invoke-AzDoRest @target -Area IMS -Resource Identities -ApiVersion '7.1-preview' `
         -Query @('searchFilter=General',"filterValue=$groupName",'queryMembership=None')
     $group = Select-Exact @($identities.value | Where-Object { $_.isContainer -and $_.providerDisplayName -ceq $groupName }) $groupName
     if (-not $group.id) { throw 'Could not identify Project Administrators; supply -ProductionApproverId.' }
@@ -194,7 +194,7 @@ if (-not $approval -or $approval.settings.requesterCannotBeApprover -ne $false -
     $approval.settings.minRequiredApprovers -ne 1 -or @($approval.settings.approvers).Count -ne 1 -or
     $approval.settings.approvers[0].id -ne $approver.ToString()) {
     $body = @{ type=@{ id=$approvalType; name='Approval' }; resource=$resource; timeout=1440; settings=$approvalSettings }
-    [void](Invoke-AzDoRest @target -Area PipelinesChecks -Resource configurations -ApiVersion '7.1-preview.1' `
+    [void](Invoke-AzDoRest @target -Area PipelinesChecks -Resource configurations -ApiVersion '7.1-preview' `
         -Method $(if($approval){'PATCH'}else{'POST'}) -NoRetry `
         -Route $(if($approval){@("id=$($approval.id)")}else{@()}) -Body $body)
 }
@@ -212,15 +212,15 @@ $branchCurrent = $branch -and $branch.settings.inputs.allowedBranches -ceq 'refs
     $branch.settings.inputs.allowUnknownStatusBranch -ceq 'false'
 if (-not $branchCurrent) {
     $body = @{ type=@{ id=$taskType; name='Task Check' }; resource=$resource; timeout=1440; settings=$branchSettings }
-    [void](Invoke-AzDoRest @target -Area PipelinesChecks -Resource configurations -ApiVersion '7.1-preview.1' `
+    [void](Invoke-AzDoRest @target -Area PipelinesChecks -Resource configurations -ApiVersion '7.1-preview' `
         -Method $(if($branch){'PATCH'}else{'POST'}) -NoRetry `
         -Route $(if($branch){@("id=$($branch.id)")}else{@()}) -Body $body)
 }
 
-$feeds = (Invoke-AzDoRest @target -Area Packaging -Resource Feeds -ApiVersion '7.1-preview.1').value
+$feeds = (Invoke-AzDoRest @target -Area Packaging -Resource Feeds -ApiVersion '7.1-preview').value
 $feed = Select-Exact @($feeds | Where-Object { $_.name -ceq $spec.Feed -and $_.project.id -eq $target.ProjectId }) $spec.Feed
 if (-not $feed) {
-    $feed = Invoke-AzDoRest @target -Area Packaging -Resource Feeds -ApiVersion '7.1-preview.1' -Method POST -NoRetry `
+    $feed = Invoke-AzDoRest @target -Area Packaging -Resource Feeds -ApiVersion '7.1-preview' -Method POST -NoRetry `
         -Body @{ name=$spec.Feed; description='AZ-400 project-scoped NuGet feed'; hideDeletedPackageVersions=$true
             upstreamEnabled=$true; upstreamSources=@(@{ name='NuGet Gallery'; protocol='nuget'
                 location='https://api.nuget.org/v3/index.json'; upstreamSourceType='public' }) }
@@ -301,7 +301,7 @@ foreach ($branch in @($spec.Green,$spec.Red)) {
         if (-not $evaluation) { Start-Sleep -Seconds 2 }
     }
     if (-not $evaluation.evaluationId) { throw 'Scan 07 evaluation is not visible for draft PR #2.' }
-    if (-not $evaluation.context.buildId -and $evaluation.status -notin @('queued','running','approved','rejected')) {
+    if (-not $evaluation.context.buildId -or [int]$evaluation.context.buildId -le 0) {
         [void](Invoke-AzDo -Organization $Organization -Project $Project -NoProject -NoRetry -Arguments @(
             'repos','pr','policy','queue','--id',"$($pr.pullRequestId)",
             '--evaluation-id',"$($evaluation.evaluationId)"))

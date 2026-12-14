@@ -51,7 +51,9 @@ if (-not $RunId) { $RunId = $authorizedRunId }
 elseif (-not $AllowExistingProject -and $RunId -cne $authorizedRunId) {
     throw 'Run ID does not match the project marker.'
 }
-$common = @{ Organization=$Organization; Project=$Project; ProjectId=$ProjectId; OutputDir=$OutputDir }
+$restAuthHeader = Get-AzDoRestAuthHeader
+$common = @{ Organization=$Organization; Project=$Project; ProjectId=$ProjectId; OutputDir=$OutputDir
+    AuthHeader=$restAuthHeader }
 
 function Read-DemoWorkItems {
     $result = Invoke-AzDoRest @common -Area wit -Resource wiql -Method POST `

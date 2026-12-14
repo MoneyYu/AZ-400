@@ -62,7 +62,8 @@ function Get-Evaluations {
     param([int]$PrId)
     $artifact = "vstfs:///CodeReview/CodeReviewId/$($target.ProjectId)/$PrId"
     (Invoke-AzDoRest @target -Area policy -Resource evaluations `
-        -Query @("artifactId=$artifact",'includeNotApplicable=true')).value
+        -ApiVersion '7.1-preview' -Query @("artifactId=$artifact",'includeNotApplicable=true')).value |
+        Where-Object { [uri]::UnescapeDataString([string]$_.artifactId) -ieq $artifact }
 }
 
 Write-Host "Project: $Project ($($info.id)), scenario $Scenario, state $($info.state)"
@@ -123,11 +124,11 @@ if ($repo) {
 $definitions = (Invoke-AzDoRest @target -Area build -Resource definitions -Query @('includeAllProperties=true')).value
 $definitions = @($definitions | Where-Object { $repo -and $_.repository.id -eq $repo.id })
 Write-Host "Pipelines ($($definitions.Count)): $(($definitions | ForEach-Object { "$($_.name) (#$($_.id))" }) -join ', ')"
-$groups = @((Invoke-AzDoRest @target -Area distributedtask -Resource variablegroups -ApiVersion '7.1-preview.1').value)
+$groups = @((Invoke-AzDoRest @target -Area distributedtask -Resource variablegroups -ApiVersion '7.1-preview').value)
 $environments = @((Invoke-AzDoRest @target -Area distributedtask -Resource environments).value)
 $production = Select-Exact @($environments | Where-Object { $_.name -ceq 'production' }) 'production'
 if (-not $production) { throw 'Production environment is missing.' }
-$checks = @((Invoke-AzDoRest @target -Area PipelinesChecks -Resource configurations -ApiVersion '7.1-preview.1' `
+$checks = @((Invoke-AzDoRest @target -Area PipelinesChecks -Resource configurations -ApiVersion '7.1-preview' `
     -Query @('resourceType=environment',"resourceId=$($production.id)",'$expand=settings')).value)
 $approval = Select-Exact @($checks | Where-Object {
     $_.type.id -eq '8c6f20a7-a545-4486-9777-f762fafe0d4d'
@@ -147,7 +148,7 @@ Write-Host "Production check: Branch Control allowedBranches=$($branch.settings.
 Write-Host "Variable groups ($($groups.Count)): $($groups.name -join ', ')"
 Write-Host "Environments ($($environments.Count)): $($environments.name -join ', ')"
 
-$feeds = (Invoke-AzDoRest @target -Area Packaging -Resource Feeds -ApiVersion '7.1-preview.1').value
+$feeds = (Invoke-AzDoRest @target -Area Packaging -Resource Feeds -ApiVersion '7.1-preview').value
 $feed = Select-Exact @($feeds | Where-Object { $_.name -ceq $spec.Feed -and $_.project.id -eq $target.ProjectId }) $spec.Feed
 Write-Host "Feed: $(if($feed){"$($feed.name) ($($feed.id), project-scoped)"}else{'missing'})"
 $pool = Select-Exact @((Invoke-AzDoRest @target -OrgLevel -Area distributedtask -Resource pools `
@@ -157,7 +158,7 @@ $queue = Select-Exact @((Invoke-AzDoRest @target -Area distributedtask -Resource
 $authorized = $false
 if ($pool -and $queue -and $queue.pool.id -eq $pool.id) {
     $permission = Invoke-AzDoRest @target -Area pipelinePermissions -Resource pipelinePermissions `
-        -ApiVersion '7.1-preview.1' -Route @('resourceType=queue',"resourceId=$($queue.id)")
+        -ApiVersion '7.1-preview' -Route @('resourceType=queue',"resourceId=$($queue.id)")
     $authorized = $permission.allPipelines.authorized -eq $true
 }
 Write-Host "Pool: $(if($pool){"$($pool.name) #$($pool.id) autoProvision=$($pool.autoProvision)"}else{'missing'})"

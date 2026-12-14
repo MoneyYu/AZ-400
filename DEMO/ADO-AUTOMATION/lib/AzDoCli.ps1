@@ -1,5 +1,4 @@
 #Requires -Version 7.0
-
 function Assert-AzDoTarget {
     param([Parameter(Mandatory)][string]$Organization,[Parameter(Mandatory)][string]$Project)
     $uri = $null
@@ -10,14 +9,42 @@ function Assert-AzDoTarget {
     }
     if ($Project -match '[\x00-\x1f]') { throw 'Project contains a control character.' }
 }
-
 function ConvertFrom-AzJson {
     param([Parameter(Mandatory)][string]$Json)
     if ([string]::IsNullOrWhiteSpace($Json)) { throw 'Azure CLI returned empty JSON.' }
     $Json | ConvertFrom-Json -Depth 100
 }
 function Escape-WiqlLiteral { param([AllowEmptyString()][string]$Value) $Value.Replace("'", "''") }
-
+function Get-AzDoAccessToken { $token = & az account get-access-token --resource '499b84ac-1321-427f-aa17-267ca6975798' --query accessToken -o tsv 2>$null
+    if($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace([string]$token)){throw 'Azure DevOps REST requires AZURE_DEVOPS_EXT_PAT or a working Entra token.'}
+    [string]$token
+}
+function Get-AzDoRestAuthHeader {
+    param([string]$AuthHeader)
+    if($AuthHeader){return $AuthHeader}
+    if($env:AZ400_REST_AUTH_HEADER){return $env:AZ400_REST_AUTH_HEADER}
+    if($env:AZURE_DEVOPS_EXT_PAT){return 'Basic '+[Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes(":$($env:AZURE_DEVOPS_EXT_PAT)"))}
+    if(-not $script:AzDoRestAuthHeader){$script:AzDoRestAuthHeader='Bearer '+(Get-AzDoAccessToken).Trim()}
+    $script:AzDoRestAuthHeader
+}
+function Invoke-AzDoHttp {
+    param([Parameter(Mandatory)][string]$Uri,[string]$Method='GET',[string]$ContentType='application/json',[Parameter(Mandatory)][string]$AuthHeader,[object]$Body,[switch]$NoRetry)
+    $payload=if($null-ne$Body){[Text.Encoding]::UTF8.GetBytes((ConvertTo-Json $Body -Depth 100 -Compress))}else{$null}
+    for($attempt=1;$attempt-le $(if($NoRetry){1}else{3});$attempt++){
+        try{
+            $args=@{Uri=$Uri;Method=$Method;Headers=@{Authorization=$AuthHeader};ContentType=$ContentType}
+            if($null-ne$payload){$args.Body=$payload}
+            Invoke-RestMethod @args; return
+        }catch{
+            $status=0; try{$status=[int]$_.Exception.Response.StatusCode}catch{}
+            if($attempt-lt3-and-not$NoRetry-and($status-eq429-or$status-ge500-and$status-le599)){Start-Sleep -Milliseconds (200*[Math]::Pow(2,$attempt-1));continue}
+            $message=if($_.ErrorDetails.Message){$_.ErrorDetails.Message}else{$_.Exception.Message}
+            $message=$message-replace'(?i)(authorization\s*[:=]\s*(?:basic|bearer)\s+)[^\s,;]+','$1[REDACTED]'
+            $message=$message-replace'(?i)((?:pat|token|password|secret|access[_-]?token)\s*[:=]\s*["'']?)[^\s,"'';]+','$1[REDACTED]'
+            throw "Azure DevOps REST $Method failed: $message"
+        }
+    }
+}
 function Invoke-AzDoProcess {
     param([Parameter(Mandatory)][string]$FilePath,[string[]]$Prefix=@(),[Parameter(Mandatory)][string[]]$Arguments)
     $start = [Diagnostics.ProcessStartInfo]::new()
@@ -34,7 +61,6 @@ function Invoke-AzDoProcess {
             StdErr=$err.GetAwaiter().GetResult() }
     } finally { $process.Dispose() }
 }
-
 function Invoke-AzDo {
     [CmdletBinding()]
     param([Parameter(Mandatory)][string]$Organization,[Parameter(Mandatory)][string]$Project,
@@ -77,15 +103,38 @@ function Invoke-AzDo {
         throw "az command failed: $error"
     }
 }
-
 function Invoke-AzDoRest {
     param([Parameter(Mandatory)][string]$Organization,[Parameter(Mandatory)][string]$Project,[string]$ProjectId,
         [Parameter(Mandatory)][string]$Area,[Parameter(Mandatory)][string]$Resource,[string]$Method='GET',
         [string[]]$Route=@(),[string[]]$Query=@(),[string]$ApiVersion='7.1',[object]$Body,
-        [string]$MediaType='application/json',[Parameter(Mandatory)][string]$OutputDir,
+        [string]$MediaType='application/json',[string]$AuthHeader,[Parameter(Mandatory)][string]$OutputDir,
         [switch]$OrgLevel,[switch]$DryRun,[switch]$NoRetry)
+    Assert-AzDoTarget -Organization $Organization -Project $Project
+    $ApiVersion=$ApiVersion-replace'-preview\.\d+$','-preview'
+    $Route=@($Route|Where-Object{-not [string]::IsNullOrWhiteSpace($_)})
+    $Query=@($Query|Where-Object{-not [string]::IsNullOrWhiteSpace($_)})
     if ($OrgLevel -and $Route -match '^project=') { throw 'Org-level REST calls must not contain a project route.' }
     if (-not $OrgLevel -and -not $ProjectId) { throw 'ProjectId is required for project-scoped REST calls.' }
+    $directWit=$Area-ieq'wit'-and$Resource-ieq'workitems'
+    $directGit=$Area-ieq'git'-and$Resource-ieq'pullrequests'
+    if($directWit-or$directGit){
+        if($OrgLevel){throw 'Work items and pull requests require a project-scoped route.'}
+        $url="$($Organization.TrimEnd('/'))/$ProjectId/_apis/"
+        if($directWit){
+            $id=@($Route|Where-Object{$_-like'id=*'}|ForEach-Object{$_.Substring(3)})[0]
+            $url+="wit/workitems$(if($id){"/$id"})"
+        }else{
+            $repo=@($Route|Where-Object{$_-like'repositoryId=*'}|ForEach-Object{$_.Substring(13)})[0]
+            if(-not $repo){throw 'Git pull-request REST calls require repositoryId.'}
+            $pr=@($Route|Where-Object{$_-like'pullRequestId=*'}|ForEach-Object{$_.Substring(14)})[0]
+            $url+="git/repositories/$repo/pullrequests$(if($pr){"/$pr"})"
+        }
+        $url+="?$((@("api-version=$ApiVersion")+$Query)-join'&')"
+        if($DryRun){Write-Information "Plan: REST $Method $url" -InformationAction Continue;return}
+        $header=Get-AzDoRestAuthHeader -AuthHeader $AuthHeader
+        return Invoke-AzDoHttp -Uri $url -Method $Method -ContentType $MediaType -AuthHeader $header `
+            -Body $Body -NoRetry:$NoRetry
+    }
     $routes = @()
     if (-not $OrgLevel) { $routes += "project=$ProjectId" }
     $routes += @($Route)
@@ -110,7 +159,6 @@ function Invoke-AzDoRest {
         if (-not $DryRun -and $raw) { ConvertFrom-AzJson $raw }
     } finally { if ($file -and -not $DryRun) { Remove-Item $file -Force -ErrorAction SilentlyContinue } }
 }
-
 function Get-AzDoProject {
     param([Parameter(Mandatory)][string]$Organization,[Parameter(Mandatory)][string]$Project,[switch]$DryRun)
     $matches = @(); $token = ''
@@ -126,7 +174,6 @@ function Get-AzDoProject {
     if ($matches.Count -gt 1) { throw "Ambiguous project name: $Project" }
     $matches | Select-Object -First 1
 }
-
 function New-AzDoProject {
     param([string]$Organization,[string]$Project,[string]$Scenario,[string]$RunId,[switch]$DryRun)
     $raw = Invoke-AzDo -Organization $Organization -Project $Project -NoProject -DryRun:$DryRun -NoRetry `
@@ -134,7 +181,6 @@ function New-AzDoProject {
             "[AZ400-DEMO-MANAGED] scenario=$Scenario runId=$RunId",'--output','json')
     if (-not $DryRun) { ConvertFrom-AzJson $raw }
 }
-
 function Assert-AzDoProjectAuthorization {
     param([object]$ProjectInfo,[string]$Scenario,[switch]$AllowExistingProject)
     $match = [regex]::Match([string]$ProjectInfo.description,
@@ -143,7 +189,6 @@ function Assert-AzDoProjectAuthorization {
     if (-not $AllowExistingProject) { throw 'Existing project is not managed for this scenario; specify -AllowExistingProject to use it.' }
     [guid]::NewGuid().ToString()
 }
-
 function Get-OrCreateIteration {
     param([string]$Organization,[string]$Project,[string]$ProjectId,[string]$Name,[datetime]$Start,[datetime]$Finish,[string]$OutputDir,[switch]$DryRun)
     $target=@{ Organization=$Organization;Project=$Project;ProjectId=$ProjectId;OutputDir=$OutputDir
@@ -155,7 +200,6 @@ function Get-OrCreateIteration {
     Invoke-AzDoRest @target -Method POST -NoRetry -Route @('structureGroup=iterations') `
         -Body @{name=$Name;attributes=@{startDate=$Start.ToString('yyyy-MM-dd');finishDate=$Finish.ToString('yyyy-MM-dd')}}
 }
-
 function Get-OrCreateArea {
     param([string]$Organization,[string]$Project,[string]$ProjectId,[string]$Name,[string]$OutputDir,[switch]$DryRun)
     $target=@{ Organization=$Organization;Project=$Project;ProjectId=$ProjectId;OutputDir=$OutputDir
@@ -166,7 +210,6 @@ function Get-OrCreateArea {
     }
     Invoke-AzDoRest @target -Method POST -NoRetry -Route @('structureGroup=areas') -Body @{name=$Name}
 }
-
 function Get-OrCreateTeam {
     param([string]$Organization,[string]$Project,[string]$Name,[switch]$DryRun)
     if(-not $DryRun){
@@ -177,7 +220,6 @@ function Get-OrCreateTeam {
         -Arguments @('devops','team','create','--name',$Name,'--output','json')
     if(-not $DryRun){ConvertFrom-AzJson $raw}
 }
-
 function Get-AzDoStateTransitions {
     param([ValidateSet('Epic','Feature','Story','Task','Bug')][string]$Type,[ValidateSet('New','Active','Resolved','Closed')][string]$State)
     if($State -eq 'New'){return}
@@ -187,16 +229,14 @@ function Get-AzDoStateTransitions {
 }
 function Save-WorkItemMap {
     param([Parameter(Mandatory)][string]$Path,[Parameter(Mandatory)][object]$Map)
-    [void](New-Item -ItemType Directory -Path (Split-Path -Parent $Path) -Force)
-    [IO.File]::WriteAllText($Path,(ConvertTo-Json $Map -Depth 100),[Text.UTF8Encoding]::new($false))
+    [void](New-Item -ItemType Directory -Path (Split-Path -Parent $Path) -Force); [IO.File]::WriteAllText($Path,(ConvertTo-Json $Map -Depth 100),[Text.UTF8Encoding]::new($false))
 }
 function Get-WorkItemMap {
     param([Parameter(Mandatory)][string]$Path)
     if(Test-Path -LiteralPath $Path -PathType Leaf){ConvertFrom-AzJson ([IO.File]::ReadAllText($Path))}
 }
 function New-AzDoSeedWiql {
-    param([Parameter(Mandatory)][string]$Project)
-    "SELECT [System.Id] FROM WorkItems WHERE [System.TeamProject] = '$(Escape-WiqlLiteral $Project)' AND [System.Tags] CONTAINS 'az400-demo'"
+    param([Parameter(Mandatory)][string]$Project); "SELECT [System.Id] FROM WorkItems WHERE [System.TeamProject] = '$(Escape-WiqlLiteral $Project)' AND [System.Tags] CONTAINS 'az400-demo'"
 }
 function Get-AzDoSeedWaves {
     param([Parameter(Mandatory)][object[]]$Items)
