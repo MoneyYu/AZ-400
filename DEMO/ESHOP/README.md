@@ -64,7 +64,8 @@ writers cooperating and on the shared filesystem's locking semantics.
   cleared. Azure commits the order and purchase marker together, then clears
   the basket conditionally; a retry completes a pending clear if necessary.
   Tickets expire after two hours. Existing pre-upgrade checkout forms are
-  invalidated; drain old Web workers before relying on the new guarantee.
+  invalidated; drain old Web workers. For Azure, also follow the rollout steps
+  below before enabling writes.
 - If an Azure basket write has an uncertain outcome after a conflict, the
   app returns HTTP 409 instead of repeating it. Check the basket before retrying.
 - `/Experiments` shows flag values for the selected persona and the live,
@@ -109,12 +110,21 @@ underscores, for example `EShop__StateDataPath` and
 
 The local store writes `eshop-state.json` atomically and rejects malformed or
 duplicate state, including review IDs already present in the seed, instead of
-overwriting it. Restore the state file from a backup or move the invalid file
-aside to start fresh; the seed files are not changed. Order, purchase marker,
-and matching basket clear are committed together. `.eshop-state.lock`
+overwriting it. Order, purchase marker, and matching basket clear are committed
+together. `.eshop-state.lock`
 coordinates cooperating processes using the same state directory; do not
 remove it while a writer is running. On Unix its locking is advisory.
 Preserve the purchase markers when backing up or restoring state.
+
+Replacement uses a same-directory backup. On failure, any
+`.eshop-state-*.bak` and `.eshop-state-*.tmp` recovery files are retained;
+the store attempts to restore the previous file. If the primary file is
+missing and recovery files remain, the store fails rather than returning
+seed-only data. Stop all hosts, preserve the recovery files, and restore a
+verified backup as `eshop-state.json`; a staged `.tmp` can contain an
+unconfirmed or incomplete write. Restart and verify the data before removing
+recovery files. To intentionally start fresh, first back up and move both the
+invalid state file and any recovery files out of the state directory.
 
 The Web host stores ASP.NET Core Data Protection keys under the local state
 directory's `keys` subdirectory. With Azure storage configured it creates the
@@ -135,6 +145,29 @@ deduplicate caller-initiated retries; checkout uses `PlaceOrderOnceAsync` with
 a stable purchase key instead. Leave a new review's ID empty to generate a GUID. Azure
 cannot guarantee rejection of simultaneous caller-supplied duplicate review IDs
 for different product partitions.
+
+### Azure order-reader rollout and rollback
+
+The `orders` partition contains both `sequence-*` order rows and `purchase-*`
+markers. This release's reader ignores markers in both Web and PublicApi.
+The `71dece2` reader attempts to deserialize every row as an order and fails
+after a marker appears.
+
+1. Pause and drain checkout writes, including `POST /Checkout/Place` at every
+   Web ingress and any direct `PlaceOrderOnceAsync` callers. There is no
+   built-in switch to disable marker writes; keep writes paused throughout
+   deployment.
+2. Deploy the marker-aware readers from Task 3B fix round 2 or later to **all
+   Web and PublicApi instances**. Verify `/api/info`, `/health/ready`, and
+   `/api/orders` on each instance without placing a test order.
+3. Only after every reader is updated, resume checkout writes. Start checkout
+   again for any pre-upgrade forms.
+
+The minimum supported rollback version for either host is **Task 3B fix round
+2** (commit `fix(eshop): preserve state during replacement failure`) or later;
+do not roll back to an earlier release while purchase markers may exist.
+Restoring an older marker-free snapshot can discard newer orders and is not a
+routine rollback.
 
 `Contoso.eShop.Core` is independently packable and has no Azure dependencies.
 Web and Infrastructure currently use project references. The

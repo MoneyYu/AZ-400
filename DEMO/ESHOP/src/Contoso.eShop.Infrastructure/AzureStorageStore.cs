@@ -50,6 +50,7 @@ public sealed class AzureStorageStore : IEshopStore
     {
         var seed = await _seed.GetAsync(cancellationToken).ConfigureAwait(false);
         var entities = await _gateway.QueryAsync(OrdersTable, OrdersPartition, cancellationToken).ConfigureAwait(false);
+        // The same partition also contains purchase markers, which are not orders.
         var saved = entities.Where(entity => entity.RowKey.StartsWith("sequence-", StringComparison.Ordinal))
             .Select(TableJson.Deserialize<Order>).ToArray();
         return StoreData.Merge(seed.Orders, saved, order => order.Id);

@@ -20,13 +20,21 @@ public sealed class LocalJsonStore : IEshopStore
     private readonly SeedDataLoader _seed;
     private readonly string _stateFile;
     private readonly SemaphoreSlim _gate;
+    private readonly Action<string, string, string> _replaceFile;
 
     public LocalJsonStore(string seedDirectory, string stateDataPath)
+        : this(seedDirectory, stateDataPath, static (source, destination, backup) =>
+            File.Replace(source, destination, backup))
+    {
+    }
+
+    internal LocalJsonStore(string seedDirectory, string stateDataPath, Action<string, string, string> replaceFile)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(stateDataPath);
         _seed = new SeedDataLoader(seedDirectory);
         _stateFile = Path.Combine(Path.GetFullPath(stateDataPath), "eshop-state.json");
         _gate = StateLocks.GetOrAdd(_stateFile, static _ => new SemaphoreSlim(1, 1));
+        _replaceFile = replaceFile ?? throw new ArgumentNullException(nameof(replaceFile));
     }
 
     public Task<IReadOnlyList<CatalogItem>> GetProductsAsync(CancellationToken cancellationToken = default) =>
@@ -232,7 +240,7 @@ public sealed class LocalJsonStore : IEshopStore
         {
             var seed = await _seed.GetAsync(cancellationToken).ConfigureAwait(false);
             await using var processLock = await AcquireStateLockAsync(cancellationToken).ConfigureAwait(false);
-            var state = await ReadStateAsync(seed, cancellationToken).ConfigureAwait(false);
+            var state = await ReadStateAsync(seed, cancellationToken, stateLockHeld: true).ConfigureAwait(false);
             var result = action(seed, state);
             ValidateState(state, seed);
             await WriteStateAsync(state, cancellationToken).ConfigureAwait(false);
@@ -244,23 +252,78 @@ public sealed class LocalJsonStore : IEshopStore
         }
     }
 
-    private async Task<LocalState> ReadStateAsync(SeedData seed, CancellationToken cancellationToken)
+    private async Task<LocalState> ReadStateAsync(SeedData seed, CancellationToken cancellationToken, bool stateLockHeld = false)
     {
-        if (!File.Exists(_stateFile))
+        FileStream stream;
+        try
+        {
+            stream = OpenStateReadStream(_stateFile);
+        }
+        catch (FileNotFoundException)
+        {
+            var recoveryFiles = HasRecoveryFiles();
+            if (!stateLockHeld && (recoveryFiles || HasStateLockFile()))
+            {
+                // A writer may be promoting the state; wait before declaring recovery necessary.
+                await using var processLock = await AcquireStateLockAsync(cancellationToken).ConfigureAwait(false);
+                return await ReadStateAsync(seed, cancellationToken, stateLockHeld: true).ConfigureAwait(false);
+            }
+
+            if (recoveryFiles)
+            {
+                throw new IOException($"The eShop state file is missing and recovery files are present in {Path.GetDirectoryName(_stateFile)}.");
+            }
+
+            return new LocalState();
+        }
+        catch (DirectoryNotFoundException)
         {
             return new LocalState();
         }
 
-        await using var stream = OpenStateReadStream(_stateFile);
-        var state = await JsonSerializer.DeserializeAsync<LocalState>(stream, StateJsonOptions, cancellationToken).ConfigureAwait(false)
-            ?? throw new JsonException($"The eShop state file is invalid: {_stateFile}");
-        ValidateState(state, seed);
-        return state;
+        await using (stream)
+        {
+            var state = await JsonSerializer.DeserializeAsync<LocalState>(stream, StateJsonOptions, cancellationToken).ConfigureAwait(false)
+                ?? throw new JsonException($"The eShop state file is invalid: {_stateFile}");
+            ValidateState(state, seed);
+            return state;
+        }
     }
 
     internal static FileStream OpenStateReadStream(string path) =>
         new(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 4096,
             FileOptions.Asynchronous | FileOptions.SequentialScan);
+
+    private bool HasRecoveryFiles()
+    {
+        var directory = Path.GetDirectoryName(_stateFile)!;
+        try
+        {
+            return Directory.EnumerateFiles(directory, ".eshop-state-*.bak").Any() ||
+                Directory.EnumerateFiles(directory, ".eshop-state-*.tmp").Any();
+        }
+        catch (DirectoryNotFoundException)
+        {
+            return false;
+        }
+    }
+
+    private bool HasStateLockFile()
+    {
+        try
+        {
+            File.GetAttributes(Path.Combine(Path.GetDirectoryName(_stateFile)!, ".eshop-state.lock"));
+            return true;
+        }
+        catch (FileNotFoundException)
+        {
+            return false;
+        }
+        catch (DirectoryNotFoundException)
+        {
+            return false;
+        }
+    }
 
     private void ValidateState(LocalState state, SeedData seed)
     {
@@ -308,7 +371,11 @@ public sealed class LocalJsonStore : IEshopStore
     {
         var directory = Path.GetDirectoryName(_stateFile) ?? throw new InvalidOperationException("The state path has no parent directory.");
         Directory.CreateDirectory(directory);
-        var nextFile = Path.Combine(directory, $".eshop-state-{Guid.NewGuid():N}.tmp");
+        var suffix = Guid.NewGuid().ToString("N");
+        var nextFile = Path.Combine(directory, $".eshop-state-{suffix}.tmp");
+        var backupFile = Path.Combine(directory, $".eshop-state-{suffix}.bak");
+        var promotionStarted = false;
+        var committed = false;
         try
         {
             await using (var stream = new FileStream(nextFile, FileMode.CreateNew, FileAccess.Write, FileShare.None, 4096,
@@ -320,21 +387,69 @@ public sealed class LocalJsonStore : IEshopStore
             }
 
             cancellationToken.ThrowIfCancellationRequested();
+            promotionStarted = true;
             if (File.Exists(_stateFile))
             {
-                File.Replace(nextFile, _stateFile, destinationBackupFileName: null);
+                try
+                {
+                    _replaceFile(nextFile, _stateFile, backupFile);
+                }
+                catch
+                {
+                    TryRestoreBackup(backupFile);
+                    throw;
+                }
             }
             else
             {
                 File.Move(nextFile, _stateFile);
             }
+
+            committed = true;
         }
         finally
         {
-            if (File.Exists(nextFile))
+            if (committed || !promotionStarted)
             {
-                File.Delete(nextFile);
+                TryDeleteFile(nextFile);
             }
+
+            if (committed)
+            {
+                TryDeleteFile(backupFile);
+            }
+        }
+    }
+
+    private void TryRestoreBackup(string backupFile)
+    {
+        try
+        {
+            if (!File.Exists(_stateFile) && File.Exists(backupFile))
+            {
+                File.Move(backupFile, _stateFile);
+            }
+        }
+        catch (IOException)
+        {
+        }
+        catch (UnauthorizedAccessException)
+        {
+        }
+    }
+
+    private static void TryDeleteFile(string path)
+    {
+        // Cleanup must not report a committed write as failed.
+        try
+        {
+            File.Delete(path);
+        }
+        catch (IOException)
+        {
+        }
+        catch (UnauthorizedAccessException)
+        {
         }
     }
 

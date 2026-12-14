@@ -55,7 +55,7 @@ Azure 儲存體；本機鎖定仰賴所有寫入程序配合及共用檔案系�
   訂單；相同內容若屬新的購物籃版本，則可再次購買。只有已購買的版本會被清空。
   Azure 會一起提交訂單與採購標記，再有條件地清空購物籃；若清空尚未完成，
   重試時會補做。票券兩小時後到期。升級前的結帳表單會失效；依賴新保證之前
-  請先停止舊版 Web 程序。
+  請先停止舊版 Web 程序。使用 Azure 時，也請依下方上線步驟部署，再啟用寫入。
 - Azure 購物籃寫入發生衝突且結果不明時，應用程式會回傳 HTTP 409，不會自動
   重做；請先檢查購物籃再重試。
 - `/Experiments` 顯示所選 persona 的旗標及每個程序獨立的即時實驗摘要。
@@ -95,11 +95,17 @@ builder.Services.AddEshopInfrastructure(builder.Configuration, builder.Environme
 `EShop__StateDataPath` 和 `EShop__Storage__ConnectionString`。
 
 本機 store 以原子方式寫入 `eshop-state.json`，並拒絕格式錯誤或重複的狀態
-（包括與種子資料重複的評論 ID），不會直接覆寫。可從備份還原狀態檔，
-或移開無效檔案以重新開始；種子檔案不會被修改。訂單、採購標記與符合版本的
+（包括與種子資料重複的評論 ID），不會直接覆寫。訂單、採購標記與符合版本的
 購物籃清空會一起提交。`.eshop-state.lock` 協調使用相同狀態目錄的配合程序；
 寫入程序執行時請勿移除此檔。在 Unix 上鎖定屬協作式。備份或還原狀態時請保留
 採購標記。
+
+取代狀態檔時會使用同目錄備份。失敗時會保留存在的 `.eshop-state-*.bak` 與
+`.eshop-state-*.tmp` 復原檔，並嘗試還原舊檔。若主要狀態檔遺失且復原檔仍在，
+store 會回報錯誤，不會回傳只有種子資料的結果。請停止所有主機、保留復原檔，
+並將確認完整的備份還原為 `eshop-state.json`；暫存的 `.tmp` 可能包含尚未確認
+或不完整的寫入。重新啟動並驗證資料後，才移除復原檔。若確定要重新開始，請先
+備份，再將無效狀態檔與所有復原檔移出狀態目錄。
 
 Web 主機將 ASP.NET Core Data Protection 金鑰儲存在本機狀態目錄的 `keys`
 子目錄。設定 Azure 儲存體後，主機會在需要時建立 `eshop-dataprotection`
@@ -114,6 +120,25 @@ Azure 會在並行新增訂單時以原子方式保留流水號。若已提交�
 直接呼叫 `AddOrderAsync` 時，呼叫端自行重試不會去重；結帳改用帶有穩定採購鍵的
 `PlaceOrderOnceAsync`。新增評論時將 ID 留空即可產生 GUID。
 若並行呼叫端自行指定相同評論 ID，且商品分割區不同，Azure 無法保證拒絕重複項目。
+
+### Azure 訂單讀取器上線與回滾
+
+`orders` partition 同時包含 `sequence-*` 訂單列與 `purchase-*` 標記。本版
+Web 與 PublicApi 的讀取器會略過標記；`71dece2` 讀取器則會將每一列反序列化
+為訂單，出現標記後便會失敗。
+
+1. 暫停並排空結帳寫入，包括每個 Web 入口的 `POST /Checkout/Place`，以及直接
+   呼叫 `PlaceOrderOnceAsync` 的程式。系統沒有內建的標記寫入關閉開關；部署
+   期間請持續暫停寫入。
+2. 將 Task 3B fix round 2 或更新版本的標記感知讀取器部署至**所有 Web 與
+   PublicApi 執行個體**。不要建立測試訂單；逐一驗證 `/api/info`、
+   `/health/ready` 與 `/api/orders`。
+3. 確認每個讀取器均已更新後，才恢復結帳寫入。升級前的表單請重新開始結帳。
+
+任一主機最低支援的回滾版本為 **Task 3B fix round 2**（提交
+`fix(eshop): preserve state during replacement failure`）或更新版本；只要可能
+仍有採購標記，就不要回滾到更舊的版本。還原更早的無標記快照可能丟失較新的
+訂單，不能視為一般回滾作業。
 
 `Contoso.eShop.Core` 可獨立封裝，且不相依 Azure。Web 與 Infrastructure
 目前使用專案參照。`UseNuGetCorePackage` 屬於保留給後續套件模式使用端的

@@ -70,6 +70,127 @@ public sealed class LocalJsonStoreTests
         await Open(scope).SaveProductAsync(product with { Name = "Updated with reader open" });
 
         Assert.Equal("Updated with reader open", (await Open(scope).GetProductAsync(product.Sku))?.Name);
+        using var oldState = await JsonDocument.ParseAsync(reader);
+        var oldProduct = Assert.Single(oldState.RootElement.GetProperty("products").EnumerateArray());
+        Assert.Equal(product.Name, oldProduct.GetProperty("name").GetString());
+        Assert.Empty(Directory.GetFiles(scope.StateDirectory, ".eshop-state-*.bak"));
+        Assert.Empty(Directory.GetFiles(scope.StateDirectory, ".eshop-state-*.tmp"));
+    }
+
+    [Fact]
+    public async Task FailedReplacementBeforeBackupKeepsOriginalAndStagedRecovery()
+    {
+        using var scope = new EshopTestScope();
+        var store = Open(scope);
+        var product = Assert.IsType<CatalogItem>(await store.GetProductAsync("ESH-001"));
+        await store.SaveProductAsync(product with { Name = "Previously saved" });
+        var failing = new LocalJsonStore(EshopTestScope.SeedDirectory, scope.StateDirectory,
+            static (_, _, _) => throw new IOException("Simulated failure before moving the original."));
+
+        await Assert.ThrowsAsync<IOException>(() => failing.SaveProductAsync(product with { Name = "Unconfirmed update" }));
+
+        Assert.Equal("Previously saved", (await Open(scope).GetProductAsync(product.Sku))?.Name);
+        Assert.Single(Directory.GetFiles(scope.StateDirectory, ".eshop-state-*.tmp"));
+        Assert.Empty(Directory.GetFiles(scope.StateDirectory, ".eshop-state-*.bak"));
+    }
+
+    [Fact]
+    public async Task FailedReplacementRestoresOriginalStateAndRetainsStagedRecovery()
+    {
+        using var scope = new EshopTestScope();
+        var store = Open(scope);
+        var product = Assert.IsType<CatalogItem>(await store.GetProductAsync("ESH-001"));
+        await store.SaveProductAsync(product with { Name = "Previously saved" });
+        var failing = new LocalJsonStore(EshopTestScope.SeedDirectory, scope.StateDirectory, static (_, destination, backup) =>
+        {
+            File.Move(destination, backup);
+            throw new IOException("Simulated failed replacement after moving the original.");
+        });
+
+        await Assert.ThrowsAsync<IOException>(() => failing.SaveProductAsync(product with { Name = "Unconfirmed update" }));
+
+        Assert.Equal("Previously saved", (await Open(scope).GetProductAsync(product.Sku))?.Name);
+        var staged = Assert.Single(Directory.GetFiles(scope.StateDirectory, ".eshop-state-*.tmp"));
+        using var json = JsonDocument.Parse(await File.ReadAllTextAsync(staged));
+        var stagedProduct = Assert.Single(json.RootElement.GetProperty("products").EnumerateArray());
+        Assert.Equal("Unconfirmed update", stagedProduct.GetProperty("name").GetString());
+    }
+
+    [Fact]
+    public async Task MissingStateWithRecoveryFilesFailsClosedWhenRestoreCannotComplete()
+    {
+        using var scope = new EshopTestScope();
+        var store = Open(scope);
+        var product = Assert.IsType<CatalogItem>(await store.GetProductAsync("ESH-001"));
+        await store.SaveProductAsync(product with { Name = "Previously saved" });
+        var statePath = Path.Combine(scope.StateDirectory, "eshop-state.json");
+        var failing = new LocalJsonStore(EshopTestScope.SeedDirectory, scope.StateDirectory, static (_, destination, backup) =>
+        {
+            File.Move(destination, backup);
+            Directory.CreateDirectory(destination);
+            throw new IOException("Simulated failed replacement and blocked restoration.");
+        });
+
+        await Assert.ThrowsAsync<IOException>(() => failing.SaveProductAsync(product with { Name = "Unconfirmed update" }));
+        Directory.Delete(statePath);
+        var backup = Assert.Single(Directory.GetFiles(scope.StateDirectory, ".eshop-state-*.bak"));
+        Assert.Single(Directory.GetFiles(scope.StateDirectory, ".eshop-state-*.tmp"));
+        var error = await Assert.ThrowsAsync<IOException>(() => Open(scope).GetProductAsync(product.Sku));
+        Assert.Contains("recovery", error.Message.ToLowerInvariant());
+
+        File.Move(backup, statePath);
+        Assert.Equal("Previously saved", (await Open(scope).GetProductAsync(product.Sku))?.Name);
+    }
+
+    [Theory]
+    [InlineData(".bak")]
+    [InlineData(".tmp")]
+    public async Task MissingStateWithOnlyARecoveryFileDoesNotReturnAnEmptyStore(string extension)
+    {
+        using var scope = new EshopTestScope();
+        var store = Open(scope);
+        var product = Assert.IsType<CatalogItem>(await store.GetProductAsync("ESH-001"));
+        await store.SaveProductAsync(product with { Name = "Previously saved" });
+        var statePath = Path.Combine(scope.StateDirectory, "eshop-state.json");
+        var recoveryPath = Path.Combine(scope.StateDirectory, $".eshop-state-recovery{extension}");
+        File.Move(statePath, recoveryPath);
+
+        await Assert.ThrowsAsync<IOException>(() => Open(scope).GetProductAsync(product.Sku));
+
+        File.Move(recoveryPath, statePath);
+        Assert.Equal("Previously saved", (await Open(scope).GetProductAsync(product.Sku))?.Name);
+    }
+
+    [Theory]
+    [InlineData(".tmp")]
+    [InlineData(".pending")]
+    public async Task ReaderWaitsForAnActiveWriterWhenStateIsTemporarilyMissing(string extension)
+    {
+        using var scope = new EshopTestScope();
+        var store = Open(scope);
+        var product = Assert.IsType<CatalogItem>(await store.GetProductAsync("ESH-001"));
+        await store.SaveProductAsync(product with { Name = "Previously saved" });
+        var observer = Open(scope);
+        await observer.GetProductAsync(product.Sku);
+        var statePath = Path.Combine(scope.StateDirectory, "eshop-state.json");
+        var staged = Path.Combine(scope.StateDirectory, $".eshop-state-in-progress{extension}");
+        using var heldLock = new FileStream(Path.Combine(scope.StateDirectory, ".eshop-state.lock"),
+            FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+        File.Move(statePath, staged);
+
+        var read = observer.GetProductAsync(product.Sku);
+        try
+        {
+            await Task.Delay(300);
+            Assert.False(read.IsCompleted);
+            File.Move(staged, statePath);
+        }
+        finally
+        {
+            heldLock.Dispose();
+        }
+
+        Assert.Equal("Previously saved", (await read)?.Name);
     }
 
     [Fact]

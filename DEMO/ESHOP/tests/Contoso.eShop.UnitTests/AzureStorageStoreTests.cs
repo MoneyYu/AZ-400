@@ -42,6 +42,23 @@ public sealed class AzureStorageStoreTests
     }
 
     [Fact]
+    public async Task OrderReaderIgnoresPurchaseMarkersInTheOrdersPartition()
+    {
+        var gateway = new InMemoryTableGateway();
+        var store = Open(gateway);
+        var seedOrder = Assert.IsType<Order>(await store.GetOrderAsync("ORD-ESH-2026-0001"));
+        var saved = seedOrder with { Id = "ORD-ESH-2026-0251" };
+        await gateway.UpsertAsync("orders", TableJson.Serialize("orders", "sequence-0251", saved), default);
+        await gateway.UpsertAsync("orders", TableJson.Serialize("orders", "purchase-example",
+            new { Order = saved, BasketId = "visitor", BasketRevision = 1 }), default);
+
+        Assert.Equal(2, (await gateway.QueryAsync("orders", "orders", default)).Count);
+        var orders = await store.GetOrdersAsync();
+        Assert.Equal(251, orders.Count);
+        Assert.Single(orders, order => order.Id == saved.Id);
+    }
+
+    [Fact]
     public async Task NewOrderSequencesContinuePastSeedDataAcrossYears()
     {
         var store = Open(new InMemoryTableGateway());
