@@ -13,12 +13,13 @@ function Get-EShopBaseUri {
 }
 
 function New-EShopHttpSession {
-    param([Parameter(Mandatory)][Uri] $BaseUri)
+    param([Parameter(Mandatory)][Uri] $BaseUri, [switch] $NoProxy)
 
     $cookies = [Net.CookieContainer]::new()
     $handler = [Net.Http.HttpClientHandler]::new()
     $handler.CookieContainer = $cookies
     $handler.AllowAutoRedirect = $false
+    if ($NoProxy) { $handler.UseProxy = $false }
     $client = [Net.Http.HttpClient]::new($handler, $true)
     $client.Timeout = [TimeSpan]::FromSeconds(30)
     return [pscustomobject]@{ BaseUri = $BaseUri; Cookies = $cookies; Client = $client }
@@ -101,9 +102,9 @@ function Get-EShopCatalogSku {
 }
 
 function Start-EShopBasket {
-    param([Parameter(Mandatory)][Uri] $BaseUri, [Parameter(Mandatory)][string] $Sku)
+    param([Parameter(Mandatory)][Uri] $BaseUri, [Parameter(Mandatory)][string] $Sku, [switch] $NoProxy)
 
-    $session = New-EShopHttpSession -BaseUri $BaseUri
+    $session = New-EShopHttpSession -BaseUri $BaseUri -NoProxy:$NoProxy
     try {
         $encodedSku = [Uri]::EscapeDataString($Sku)
         $details = Invoke-EShopHttp -Session $session -Path "/Catalog/Details/$encodedSku"

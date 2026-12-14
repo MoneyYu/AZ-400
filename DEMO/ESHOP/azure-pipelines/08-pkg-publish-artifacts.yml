@@ -150,15 +150,15 @@ stages:
                 $ErrorActionPreference = 'Stop'
                 $view = if ($env:PROMOTE_TO_RELEASE -eq 'True') { '@Release' } else { '@Local' }
                 $feed = "$env:PACKAGE_FEED$view/nuget/v3/index.json"
+                $baseFeed = "$env:PACKAGE_FEED/nuget/v3/index.json"
                 $args = @{
                   Version = '1.0.0'
                   CommitSha = $env:BUILD_SOURCEVERSION
                   UseNuGetCorePackage = $true
                   CorePackageVersion = $env:PACKAGE_VERSION
                   CorePackageFeed = $feed
-                  SkipTests = $true
                 }
-                $args.RestoreSource = if ($env:DEPENDENCY_SOURCE -eq 'feed-only') { $feed } else { $env:DEPENDENCY_SOURCE }
-                # The build script creates an isolated NUGET_PACKAGES and verifies the package's source.
+                $args.RestoreSource = if ($env:DEPENDENCY_SOURCE -eq 'feed-only') { $baseFeed } else { $env:DEPENDENCY_SOURCE }
+                # The selected view supplies Core; the base or approved source supplies dependencies.
                 ./scripts/Build-DeployPackage.ps1 @args
                 Write-Host "Clean package-mode build succeeded from $view. No app was deployed."

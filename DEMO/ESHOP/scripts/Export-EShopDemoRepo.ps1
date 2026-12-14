@@ -75,6 +75,26 @@ foreach ($relative in ($output -split "`0" | Where-Object { $_ })) {
     if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) {
         throw "Symbolic links are not exported: $relative"
     }
+    if ($segments.Count -ge 3 -and $segments[0] -ieq 'infra' -and $segments[1] -ieq 'bicep' -and
+        $segments[-1] -match '\.json$') {
+        $isParameters = $segments[-1] -match '\.(parameters|params)\.json$'
+        $isGenerated = Test-Path -LiteralPath ([IO.Path]::ChangeExtension($source, '.bicep')) -PathType Leaf
+        if (-not $isParameters) {
+            try {
+                $json = Get-Content -LiteralPath $source -Raw -Encoding utf8 | ConvertFrom-Json -AsHashtable
+                $schema = if ($json -is [Collections.IDictionary]) { [string]$json['$schema'] } else { '' }
+                $isParameters = $schema -match '(^|/)deploymentParameters\.json#?$'
+                if (-not $isParameters -and $json -is [Collections.IDictionary] -and
+                    $json['metadata'] -is [Collections.IDictionary]) {
+                    $generator = $json['metadata']['_generator']
+                    $isGenerated = $isGenerated -or
+                        ($generator -is [Collections.IDictionary] -and $generator['name'] -ieq 'bicep')
+                }
+            }
+            catch { }
+        }
+        if ($isGenerated -and -not $isParameters) { continue }
+    }
     $files.Add([pscustomobject]@{ Relative = $relative; Source = $source })
 }
 if ($files.Count -eq 0) { throw 'No tracked or nonignored eShop files were found.' }

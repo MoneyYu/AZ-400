@@ -28,21 +28,7 @@ elseif ($CorePackageVersion -or $CorePackageFeed) {
     throw 'CorePackageVersion and CorePackageFeed require -UseNuGetCorePackage.'
 }
 
-function Resolve-PackageSource([string] $Source) {
-    if ($Source -match '^https?://') {
-        $uri = $null
-        if (-not [Uri]::TryCreate($Source, [UriKind]::Absolute, [ref]$uri) -or
-            $uri.Scheme -notin @('http', 'https') -or $uri.UserInfo -or $uri.Query -or $uri.Fragment) {
-            throw 'Package feed URLs must not contain credentials, query strings, or fragments.'
-        }
-        return $uri.AbsoluteUri.TrimEnd('/')
-    }
-    if ($Source -match '://') { throw 'Package feeds must be local directories or HTTP(S) URLs without credentials.' }
-    if (-not (Test-Path -LiteralPath $Source -PathType Container)) {
-        throw "Package feed directory does not exist: $Source"
-    }
-    return (Resolve-Path -LiteralPath $Source).Path.TrimEnd('\', '/')
-}
+. (Join-Path $PSScriptRoot 'Restore-EShopPackageMode.ps1')
 
 if ($CorePackageFeed) { $CorePackageFeed = Resolve-PackageSource $CorePackageFeed }
 if ($RestoreSource -match '^https?://') {
@@ -63,12 +49,6 @@ if ($CommitSha -ne 'local' -and $CommitSha -notmatch '^[0-9a-fA-F]{40}$') {
     throw 'CommitSha must be a full 40-character hexadecimal Git SHA, or local.'
 }
 
-function Invoke-DotNet([string[]] $Arguments, [string] $Failure) {
-    Write-Host ('dotnet ' + ($Arguments -join ' '))
-    & dotnet @Arguments
-    if ($LASTEXITCODE -ne 0) { throw "$Failure (dotnet exit $LASTEXITCODE)." }
-}
-
 New-Item -ItemType Directory -Path $dist -Force | Out-Null
 $work = Join-Path $dist ('.build-' + [guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $work | Out-Null
@@ -78,8 +58,8 @@ $oldNodeReuse = [Environment]::GetEnvironmentVariable('MSBUILDDISABLENODEREUSE',
 $oldBuildServer = [Environment]::GetEnvironmentVariable('DOTNET_CLI_DO_NOT_USE_MSBUILD_SERVER', 'Process')
 try {
     if ($UseNuGetCorePackage) {
-        $env:NUGET_PACKAGES = Join-Path $work 'packages'
-        $env:NUGET_HTTP_CACHE_PATH = Join-Path $work 'http-cache'
+        $env:NUGET_PACKAGES = Join-Path $work 'project-packages'
+        $env:NUGET_HTTP_CACHE_PATH = Join-Path $work 'project-http-cache'
         $env:MSBUILDDISABLENODEREUSE = '1'
         $env:DOTNET_CLI_DO_NOT_USE_MSBUILD_SERVER = '1'
         New-Item -ItemType Directory -Path $env:NUGET_PACKAGES, $env:NUGET_HTTP_CACHE_PATH -Force | Out-Null
@@ -122,19 +102,10 @@ try {
         }
         else { $manifestFeed = $CorePackageFeed }
         $packageProps = @('-p:UseNuGetCorePackage=true', "-p:CorePackageVersion=$CorePackageVersion")
-        # Dependencies were already restored into this fresh cache; resolve Core only from its selected feed.
-        $packageSources = @('--source', $CorePackageFeed)
-        Invoke-DotNet (@('restore', $web, '--force', '--no-http-cache', '--nologo') + $packageSources + $props + $packageProps) 'Package-mode restore failed'
-        $metadataPath = Join-Path $env:NUGET_PACKAGES "contoso.eshop.core\$($CorePackageVersion.ToLowerInvariant())\.nupkg.metadata"
-        if (-not (Test-Path -LiteralPath $metadataPath -PathType Leaf)) {
-            throw 'The isolated package cache does not contain the requested Core package.'
-        }
-        $metadata = Get-Content -LiteralPath $metadataPath -Raw | ConvertFrom-Json
-        $actualSource = Resolve-PackageSource ([string]$metadata.source)
-        $expectedSource = Resolve-PackageSource $CorePackageFeed
-        if ($actualSource -ine $expectedSource) {
-            throw 'Core was not restored from the requested package feed.'
-        }
+        $env:NUGET_PACKAGES = Join-Path $work 'package-packages'
+        $env:NUGET_HTTP_CACHE_PATH = Join-Path $work 'package-http-cache'
+        Restore-EShopPackageMode -Project $web -CorePackageVersion $CorePackageVersion -CorePackageFeed $CorePackageFeed `
+            -DependencySource $RestoreSource -WorkDirectory $work -Properties ($props + $packageProps)
         Invoke-DotNet (@('build', $web, '-c', $Configuration, '--no-restore', '--nologo') + $props + $packageProps) 'Package-mode build failed'
     }
 
@@ -146,6 +117,19 @@ try {
     }
     $pendingZip = Join-Path $work 'package.zip'
     [IO.Compression.ZipFile]::CreateFromDirectory($publish, $pendingZip, [IO.Compression.CompressionLevel]::Optimal, $false)
+    $packageModeTest = $null
+    if ($UseNuGetCorePackage) {
+        if ($SkipTests) {
+            $packageModeTest = [pscustomobject]@{ status = 'skipped'; reason = '-SkipTests' }
+        }
+        else {
+            . (Join-Path $PSScriptRoot 'Test-EShopPackage.ps1')
+            $selectedCore = Join-Path $env:NUGET_PACKAGES "contoso.eshop.core\$($CorePackageVersion.ToLowerInvariant())\lib\net10.0\Contoso.eShop.Core.dll"
+            $packageModeTest = Test-EShopPackage -Archive $pendingZip -SelectedCoreAssembly $selectedCore `
+                -WorkDirectory $work -AppVersion $Version -CommitSha $CommitSha `
+                -CorePackageVersion $CorePackageVersion -CorePackageFeed $manifestFeed
+        }
+    }
     $zip = Join-Path $dist "contoso-eshop-$Version.zip"
     $manifest = [ordered]@{
         version = $Version
@@ -156,9 +140,10 @@ try {
     if ($UseNuGetCorePackage) {
         $manifest.corePackageVersion = $CorePackageVersion
         $manifest.corePackageFeed = $manifestFeed
+        $manifest.packageModeTest = $packageModeTest
     }
     $pendingManifest = Join-Path $work 'package-manifest.json'
-    [IO.File]::WriteAllText($pendingManifest, ($manifest | ConvertTo-Json), [Text.UTF8Encoding]::new($false))
+    [IO.File]::WriteAllText($pendingManifest, ($manifest | ConvertTo-Json -Depth 6), [Text.UTF8Encoding]::new($false))
     [IO.File]::Move($pendingZip, $zip, $true)
     [IO.File]::Move($pendingManifest, (Join-Path $dist 'package-manifest.json'), $true)
     Write-Host "Package: $zip; version=$Version; commit=$CommitSha; core=$($manifest.coreSource)"

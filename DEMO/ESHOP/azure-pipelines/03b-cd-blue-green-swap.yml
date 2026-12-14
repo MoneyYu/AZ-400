@@ -129,16 +129,12 @@ stages:
                           -ReadyFile $ready -StopFile $stop
                       }
                       try {
-                        $deadline = (Get-Date).AddSeconds(60)
-                        while (-not (Test-Path -LiteralPath $readyFile) -and $probe.State -eq 'Running' -and (Get-Date) -lt $deadline) {
-                          Start-Sleep -Milliseconds 200
+                        . ./scripts/Invoke-ReadyGatedSwap.ps1
+                        Invoke-ReadyGatedSwap -Probe $probe -ReadyFile $readyFile -Swap {
+                          az webapp deployment slot swap --resource-group $env:RESOURCE_GROUP `
+                            --name $env:WEB_APP_NAME --slot staging --target-slot production
+                          if ($LASTEXITCODE -ne 0) { throw 'Slot swap failed.' }
                         }
-                        if (-not (Test-Path -LiteralPath $readyFile) -or $probe.State -ne 'Running') {
-                          throw 'The traffic probe did not become ready; no swap was attempted.'
-                        }
-                        az webapp deployment slot swap --resource-group $env:RESOURCE_GROUP `
-                          --name $env:WEB_APP_NAME --slot staging --target-slot production
-                        if ($LASTEXITCODE -ne 0) { throw 'Slot swap failed.' }
                       }
                       finally {
                         $wasRunning = $probe.State -eq 'Running'

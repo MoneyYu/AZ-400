@@ -30,6 +30,67 @@ function Read-Pipeline([string] $Name) {
     return Read-Text (Join-Path $pipelineRoot $Name)
 }
 
+function Get-DeploymentJob([string] $Text, [string] $Name) {
+    $header = [regex]::Match($Text, '(?m)^(?<indent> *)- +deployment: +' + [regex]::Escape($Name) + ' *\r?$')
+    if (-not $header.Success) { throw "Deployment job $Name was not found." }
+    $start = $header.Index + $header.Length
+    $tail = $Text.Substring($start)
+    $next = [regex]::Match($tail, '(?m)^ {0,' + $header.Groups['indent'].Length + '}\S')
+    $length = if ($next.Success) { $start + $next.Index - $header.Index } else { $Text.Length - $header.Index }
+    return $Text.Substring($header.Index, $length)
+}
+
+function Assert-CanaryArtifactOrder([string] $Text) {
+    $job = Get-DeploymentJob $Text 'DeployCanary'
+    $patterns = @(
+        '(?m)^ *- +download: +none *\r?$',
+        '(?m)^ *- +template: +templates/clean-ci-artifact\.yml *\r?$',
+        '(?m)^(?<indent> *)- +download: +ciBuild *\r?\n\k<indent>  artifact: +drop *\r?$',
+        '(?m)^ *- +template: +templates/verify-ci-artifact\.yml *\r?$',
+        '(?m)^ *- +template: +templates/deploy-webapp-slot\.yml *\r?$'
+    )
+    $previous = -1
+    foreach ($pattern in $patterns) {
+        $matches = [regex]::Matches($job, $pattern)
+        if ($matches.Count -ne 1 -or $matches[0].Index -le $previous) {
+            throw 'The DeployCanary job must clean, download, verify, then deploy the selected CI artifact.'
+        }
+        $previous = $matches[0].Index
+    }
+}
+
+function Assert-SwapUsesReadyGate([string] $Text) {
+    $job = Get-DeploymentJob $Text 'Swap'
+    $marker = [regex]::Match($job, '(?m)^ *inlineScript: *\| *\r?\n')
+    if (-not $marker.Success) { throw 'The Swap job has no inline script.' }
+    $tokens = $null
+    $errors = $null
+    $ast = [Management.Automation.Language.Parser]::ParseInput(
+        $job.Substring($marker.Index + $marker.Length), [ref]$tokens, [ref]$errors)
+    if ($errors.Count) { throw 'The Swap job inline script is invalid PowerShell.' }
+    $commands = @($ast.FindAll({ param($node) $node -is [Management.Automation.Language.CommandAst] }, $true))
+    $swaps = @($commands | Where-Object { $_.Extent.Text -match '^az\s+webapp\s+deployment\s+slot\s+swap(?:\s|$)' })
+    $gates = @($commands | Where-Object { $_.GetCommandName() -eq 'Invoke-ReadyGatedSwap' })
+    if ($swaps.Count -ne 1 -or $gates.Count -ne 1) { throw 'The Swap job must have exactly one guarded swap.' }
+    $arguments = @{}
+    for ($i = 1; $i -lt $gates[0].CommandElements.Count - 1; $i++) {
+        $element = $gates[0].CommandElements[$i]
+        if ($element -is [Management.Automation.Language.CommandParameterAst]) {
+            $arguments[$element.ParameterName] = $gates[0].CommandElements[$i + 1]
+        }
+    }
+    $callback = $arguments['Swap']
+    if ($arguments['Probe'] -isnot [Management.Automation.Language.VariableExpressionAst] -or
+        $arguments['Probe'].VariablePath.UserPath -ne 'probe' -or
+        $arguments['ReadyFile'] -isnot [Management.Automation.Language.VariableExpressionAst] -or
+        $arguments['ReadyFile'].VariablePath.UserPath -ne 'readyFile' -or
+        $callback -isnot [Management.Automation.Language.ScriptBlockExpressionAst] -or
+        $swaps[0].Extent.StartOffset -lt $callback.Extent.StartOffset -or
+        $swaps[0].Extent.EndOffset -gt $callback.Extent.EndOffset) {
+        throw 'The actual slot swap must be inside the callback guarded by the in-job probe and ready file.'
+    }
+}
+
 function Start-LocalEshopMock([string] $FailPath = '') {
     $probe = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
     $probe.Start()
@@ -367,13 +428,63 @@ Describe 'eShop Azure Pipelines delivery contracts' {
         }
     }
 
-    It 'starts an in-job ready probe before a blue-green swap' {
+    It 'keeps the actual blue-green swap inside the in-job readiness gate' {
         $text = Read-Pipeline '03b-cd-blue-green-swap.yml'
-        $text | Should Match 'Start-Job'
-        $text | Should Match 'ReadyFile'
-        $text | Should Match 'Wait-Job'
-        $text.IndexOf('Start-Job') | Should BeGreaterThan -1
-        $text.IndexOf('Start-Job') | Should BeLessThan $text.IndexOf('az webapp deployment slot swap')
+        Assert-SwapUsesReadyGate $text
+        $job = Get-DeploymentJob $text 'Swap'
+        $mutated = $job.Replace('Invoke-ReadyGatedSwap -Probe $probe -ReadyFile $readyFile -Swap {', '& {')
+        ($mutated -ne $job) | Should Be $true
+        $mutated | Should Match 'az webapp deployment slot swap'
+        $message = ''
+        try { Assert-SwapUsesReadyGate $mutated } catch { $message = $_.Exception.Message }
+        $message | Should Match 'guarded swap'
+    }
+
+    It 'never swaps when the in-job probe has failed or is not ready' {
+        $helper = Join-Path $scriptRoot 'Invoke-ReadyGatedSwap.ps1'
+        Test-Path -LiteralPath $helper -PathType Leaf | Should Be $true
+        . $helper
+        $fixture = Join-Path $testWorkspace ('eshop-ready-gate-' + [guid]::NewGuid().ToString('N'))
+        try {
+            New-Item -ItemType Directory -Path $fixture -Force | Out-Null
+            $ready = Join-Path $fixture 'probe.ready'
+            $probe = [pscustomobject]@{ State = 'Running' }
+            $calls = [Collections.Generic.List[string]]::new()
+            $swap = { $calls.Add('swap') }
+            $message = ''
+            try { Invoke-ReadyGatedSwap -Probe $probe -ReadyFile $ready -Swap $swap -TimeoutSeconds 0 }
+            catch { $message = $_.Exception.Message }
+            $message | Should Match 'no swap was attempted'
+            $calls.Count | Should Be 0
+
+            [IO.File]::WriteAllText($ready, '')
+            $probe.State = 'Failed'
+            $message = ''
+            try { Invoke-ReadyGatedSwap -Probe $probe -ReadyFile $ready -Swap $swap -TimeoutSeconds 0 }
+            catch { $message = $_.Exception.Message }
+            $message | Should Match 'no swap was attempted'
+            $calls.Count | Should Be 0
+
+            $probe.State = 'Running'
+            Invoke-ReadyGatedSwap -Probe $probe -ReadyFile $ready -Swap $swap -TimeoutSeconds 0
+            $calls.Count | Should Be 1
+        }
+        finally {
+            if (Test-Path -LiteralPath $fixture) { Remove-Item -LiteralPath $fixture -Recurse -Force }
+        }
+    }
+
+    It 'downloads and verifies the CI artifact in the canary deployment job before deploying' {
+        $text = Read-Pipeline '04-cd-canary-progressive.yml'
+        Assert-CanaryArtifactOrder $text
+        $job = Get-DeploymentJob $text 'DeployCanary'
+        $mutatedJob = [regex]::Replace($job, '(?m)^ *- +download: +ciBuild *\r?\n *artifact: +drop *\r?\n', '')
+        ($mutatedJob -ne $job) | Should Be $true
+        $mutated = $text.Replace($job, $mutatedJob)
+        @([regex]::Matches($mutated, '(?m)^ *- +download: +ciBuild *\r?$')).Count | Should Be 2
+        $message = ''
+        try { Assert-CanaryArtifactOrder $mutated } catch { $message = $_.Exception.Message }
+        $message | Should Match 'DeployCanary job'
     }
 
     It 'checks baseline identity before 10 and 50 percent canary routing and has an ungated rollback' {
@@ -416,8 +527,53 @@ Describe 'eShop Azure Pipelines delivery contracts' {
         $text = Read-Pipeline '08-pkg-publish-artifacts.yml'
         $text | Should Match 'Contoso\.eShop\.Core'
         $text | Should Match 'UseNuGetCorePackage'
-        $text | Should Match 'NUGET_PACKAGES'
         $text | Should Match '@Release'
+        (Read-Text (Join-Path $scriptRoot 'Build-DeployPackage.ps1')) | Should Match 'NUGET_PACKAGES'
+    }
+
+    It 'uses the base or approved dependency feed while pinning Core to the selected view' {
+        $text = Read-Pipeline '08-pkg-publish-artifacts.yml'
+        $start = $text.IndexOf('displayName: Verify clean feed restore')
+        $start | Should BeGreaterThan -1
+        $match = [regex]::Match($text.Substring($start), '(?s)script: \|\r?\n(.*)$')
+        $match.Success | Should Be $true
+        $verify = [scriptblock]::Create($match.Groups[1].Value)
+        $fixture = Join-Path $testWorkspace ('eshop-feed-pipeline-' + [guid]::NewGuid().ToString('N'))
+        $names = @('PACKAGE_VERSION', 'PACKAGE_FEED', 'PROMOTE_TO_RELEASE', 'DEPENDENCY_SOURCE', 'BUILD_SOURCEVERSION', 'CAPTURE')
+        $original = @{}
+        foreach ($name in $names) { $original[$name] = [Environment]::GetEnvironmentVariable($name, 'Process') }
+        try {
+            New-Item -ItemType Directory -Path (Join-Path $fixture 'scripts') -Force | Out-Null
+            [IO.File]::WriteAllText((Join-Path $fixture 'scripts\Build-DeployPackage.ps1'), @'
+param($Version, $CommitSha, $UseNuGetCorePackage, $CorePackageVersion, $CorePackageFeed, $RestoreSource, $SkipTests)
+$PSBoundParameters | ConvertTo-Json | Set-Content -LiteralPath $env:CAPTURE -Encoding utf8
+'@)
+            $env:PACKAGE_VERSION = '1.2.3'
+            $env:PACKAGE_FEED = 'https://pkgs.dev.azure.com/example/project/_packaging/feed'
+            $env:BUILD_SOURCEVERSION = '0123456789012345678901234567890123456789'
+            $env:CAPTURE = Join-Path $fixture 'captured.json'
+            Push-Location $fixture
+            try {
+                foreach ($case in @(
+                    @{ Promote = 'True'; Dependency = 'feed-only'; View = '@Release'; Source = "$env:PACKAGE_FEED/nuget/v3/index.json" }
+                    @{ Promote = 'False'; Dependency = 'feed-only'; View = '@Local'; Source = "$env:PACKAGE_FEED/nuget/v3/index.json" }
+                    @{ Promote = 'True'; Dependency = 'https://deps.example.invalid/v3/index.json'; View = '@Release'; Source = 'https://deps.example.invalid/v3/index.json' }
+                )) {
+                    $env:PROMOTE_TO_RELEASE = $case.Promote
+                    $env:DEPENDENCY_SOURCE = $case.Dependency
+                    & $verify 6>$null | Out-Null
+                    $captured = Get-Content -LiteralPath $env:CAPTURE -Raw | ConvertFrom-Json
+                    $captured.CorePackageFeed | Should Be "$env:PACKAGE_FEED$($case.View)/nuget/v3/index.json"
+                    $captured.RestoreSource | Should Be $case.Source
+                    @($captured.PSObject.Properties.Name) -contains 'SkipTests' | Should Be $false
+                }
+            }
+            finally { Pop-Location }
+        }
+        finally {
+            foreach ($name in $names) { [Environment]::SetEnvironmentVariable($name, $original[$name], 'Process') }
+            if (Test-Path -LiteralPath $fixture) { Remove-Item -LiteralPath $fixture -Recurse -Force }
+        }
     }
 
     It 'drives live experiments and restores diagnostic simulation after feedback' {
@@ -551,7 +707,7 @@ Describe 'eShop export and package contracts' {
             @($items.ProjectReference | Where-Object Identity -Match 'Contoso\.eShop\.Core').Count | Should Be 0
             $packages = @($items.PackageReference | Where-Object Identity -eq 'Contoso.eShop.Core')
             $packages.Count | Should Be 1
-            $packages[0].Version | Should Be '7.8.9'
+            $packages[0].Version | Should Be '[7.8.9]'
         }
 
     }
@@ -590,6 +746,132 @@ Describe 'eShop export and package contracts' {
         $message | Should Match 'credential'
     }
 
+    It 'rejects incorrect shipped-package identity and basket pricing' {
+        $helper = Join-Path $scriptRoot 'Test-EShopPackage.ps1'
+        Test-Path -LiteralPath $helper -PathType Leaf | Should Be $true
+        . $helper
+        $sha = '0123456789012345678901234567890123456789'
+        $valid = [pscustomobject]@{
+            pricingSource = 'NuGet package'; pricingVersion = '9.9.9'
+            version = '1.2.3'; gitSha = $sha; slotRole = 'smoke-123'
+        }
+        Assert-EShopPackageInfo -Info $valid -ExpectedAppVersion '1.2.3' `
+            -ExpectedCommitSha $sha -ExpectedPricingVersion '9.9.9' -ExpectedSlotRole 'smoke-123'
+        foreach ($name in @('pricingSource', 'pricingVersion', 'version', 'gitSha', 'slotRole')) {
+            $bad = $valid.PSObject.Copy()
+            $bad.$name = 'incorrect'
+            $message = ''
+            try {
+                Assert-EShopPackageInfo -Info $bad -ExpectedAppVersion '1.2.3' `
+                    -ExpectedCommitSha $sha -ExpectedPricingVersion '9.9.9' -ExpectedSlotRole 'smoke-123'
+            }
+            catch { $message = $_.Exception.Message }
+            $message | Should Match 'unexpected package'
+        }
+        $html = '<tr data-basket-sku="ESH-001" data-quantity="1"></tr>' +
+            '<div data-discount="10.83"></div><div data-shipping="12.00"></div><div data-total="117.46"></div>'
+        $quote = Assert-EShopBasketQuote -Html $html
+        $quote.discount | Should Be '10.83'
+        $quote.shipping | Should Be '12.00'
+        $quote.total | Should Be '117.46'
+        foreach ($value in @('ESH-001', '10.83', '12.00', '117.46')) {
+            $badHtml = $html.Replace($value, 'incorrect')
+            $message = ''
+            try { $null = Assert-EShopBasketQuote -Html $badHtml }
+            catch { $message = $_.Exception.Message }
+            $message | Should Match 'package-mode basket'
+        }
+    }
+
+    It 'rejects a shipped Core assembly that differs from the selected package' {
+        $helper = Join-Path $scriptRoot 'Test-EShopPackage.ps1'
+        Test-Path -LiteralPath $helper -PathType Leaf | Should Be $true
+        . $helper
+        $fixture = Join-Path $testWorkspace ('eshop-core-hash-' + [guid]::NewGuid().ToString('N'))
+        try {
+            New-Item -ItemType Directory -Path $fixture -Force | Out-Null
+            $selected = Join-Path $fixture 'selected.dll'
+            $shipped = Join-Path $fixture 'shipped.dll'
+            [IO.File]::WriteAllText($selected, 'selected package')
+            [IO.File]::WriteAllText($shipped, 'different package')
+            $message = ''
+            try { $null = Assert-EShopCoreAssembly -SelectedPath $selected -ShippedPath $shipped }
+            catch { $message = $_.Exception.Message }
+            $message | Should Match 'differs from the selected package'
+        }
+        finally {
+            if (Test-Path -LiteralPath $fixture) { Remove-Item -LiteralPath $fixture -Recurse -Force }
+        }
+    }
+
+    It 'restores exact Core from one feed and transitive dependencies from another fresh feed' {
+        $helper = Join-Path $scriptRoot 'Restore-EShopPackageMode.ps1'
+        Test-Path -LiteralPath $helper -PathType Leaf | Should Be $true
+        . $helper
+        $fixture = Join-Path $testWorkspace ('eshop-two-feeds-' + [guid]::NewGuid().ToString('N'))
+        $originalPackages = [Environment]::GetEnvironmentVariable('NUGET_PACKAGES', 'Process')
+        $originalHttp = [Environment]::GetEnvironmentVariable('NUGET_HTTP_CACHE_PATH', 'Process')
+        function New-LocalMockPackage([string] $Feed, [string] $Id, [string] $Version, [string] $Dependencies) {
+            $path = Join-Path $Feed "$Id.$Version.nupkg"
+            $archive = [IO.Compression.ZipFile]::Open($path, [IO.Compression.ZipArchiveMode]::Create)
+            try {
+                $entry = $archive.CreateEntry("$Id.nuspec")
+                $writer = [IO.StreamWriter]::new($entry.Open(), [Text.UTF8Encoding]::new($false))
+                try {
+                    $writer.Write("<package xmlns=`"http://schemas.microsoft.com/packaging/2013/05/nuspec.xsd`"><metadata><id>$Id</id><version>$Version</version><authors>Test</authors><description>Local test</description>$Dependencies</metadata></package>")
+                }
+                finally { $writer.Dispose() }
+                $entry = $archive.CreateEntry('lib/net10.0/_._')
+                $entry.Open().Dispose()
+            }
+            finally { $archive.Dispose() }
+        }
+        try {
+            $release = Join-Path $fixture 'release'
+            $base = Join-Path $fixture 'base'
+            $empty = Join-Path $fixture 'empty'
+            foreach ($path in @($release, $base, $empty)) { New-Item -ItemType Directory -Path $path -Force | Out-Null }
+            New-LocalMockPackage $release 'Contoso.eShop.Core' '9.9.9' '<dependencies><group targetFramework="net10.0"><dependency id="Round1.Dependency" version="[1.0.0]" /></group></dependencies>'
+            New-LocalMockPackage $base 'Round1.Dependency' '1.0.0' ''
+            Copy-Item -LiteralPath (Join-Path $release 'Contoso.eShop.Core.9.9.9.nupkg') -Destination $base
+            $project = Join-Path $fixture 'consumer.csproj'
+            [IO.File]::WriteAllText($project, '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net10.0</TargetFramework><NuGetAudit>false</NuGetAudit></PropertyGroup><ItemGroup><PackageReference Include="Contoso.eShop.Core" Version="[9.9.9]" /></ItemGroup></Project>')
+            $env:NUGET_PACKAGES = Join-Path $fixture 'good-cache'
+            $env:NUGET_HTTP_CACHE_PATH = Join-Path $fixture 'good-http'
+            Restore-EShopPackageMode -Project $project -CorePackageVersion '9.9.9' -CorePackageFeed $release `
+                -DependencySource $base -WorkDirectory $fixture
+            $core = Get-Content -LiteralPath (Join-Path $env:NUGET_PACKAGES 'contoso.eshop.core\9.9.9\.nupkg.metadata') -Raw | ConvertFrom-Json
+            $dependency = Get-Content -LiteralPath (Join-Path $env:NUGET_PACKAGES 'round1.dependency\1.0.0\.nupkg.metadata') -Raw | ConvertFrom-Json
+            $core.source | Should Be $release
+            $dependency.source | Should Be $base
+
+            $env:NUGET_PACKAGES = Join-Path $fixture 'missing-dependency-cache'
+            $env:NUGET_HTTP_CACHE_PATH = Join-Path $fixture 'missing-dependency-http'
+            $message = ''
+            try {
+                Restore-EShopPackageMode -Project $project -CorePackageVersion '9.9.9' -CorePackageFeed $release `
+                    -DependencySource $empty -WorkDirectory $fixture
+            }
+            catch { $message = $_.Exception.Message }
+            $message | Should Match 'Package-mode restore failed'
+
+            $env:NUGET_PACKAGES = Join-Path $fixture 'missing-core-cache'
+            $env:NUGET_HTTP_CACHE_PATH = Join-Path $fixture 'missing-core-http'
+            $message = ''
+            try {
+                Restore-EShopPackageMode -Project $project -CorePackageVersion '9.9.9' -CorePackageFeed $empty `
+                    -DependencySource $base -WorkDirectory $fixture
+            }
+            catch { $message = $_.Exception.Message }
+            $message | Should Match 'Selected Core package download failed'
+        }
+        finally {
+            [Environment]::SetEnvironmentVariable('NUGET_PACKAGES', $originalPackages, 'Process')
+            [Environment]::SetEnvironmentVariable('NUGET_HTTP_CACHE_PATH', $originalHttp, 'Process')
+            if (Test-Path -LiteralPath $fixture) { Remove-Item -LiteralPath $fixture -Recurse -Force }
+        }
+    }
+
     It 'exports an independent flat tree with seed data and no ignored build output' {
         $script = Join-Path $scriptRoot 'Export-EShopDemoRepo.ps1'
         Test-Path -LiteralPath $script -PathType Leaf | Should Be $true
@@ -607,6 +889,43 @@ Describe 'eShop export and package contracts' {
         }
         finally {
             if (Test-Path -LiteralPath $destination) { Remove-Item -LiteralPath $destination -Recurse -Force }
+        }
+    }
+
+    It 'excludes compiled Bicep JSON while preserving parameter JSON' {
+        $fixture = Join-Path $testWorkspace ('eshop-bicep-source-' + [guid]::NewGuid().ToString('N'))
+        $destination = Join-Path $testWorkspace ('eshop-bicep-export-' + [guid]::NewGuid().ToString('N'))
+        try {
+            & (Join-Path $scriptRoot 'Export-EShopDemoRepo.ps1') -Destination $fixture
+            & git -C $fixture init --quiet
+            if ($LASTEXITCODE -ne 0) { throw 'Could not initialize the export fixture.' }
+            $bicep = Join-Path $fixture 'infra\bicep'
+            [IO.File]::WriteAllText((Join-Path $bicep 'main.json'), '{"resources":[]}')
+            [IO.File]::WriteAllText((Join-Path $bicep 'resources.json'), '{"resources":[]}')
+            [IO.File]::WriteAllText((Join-Path $bicep 'custom-output.json'),
+                '{"metadata":{"_generator":{"name":"bicep"}},"resources":[]}')
+            [IO.File]::WriteAllText((Join-Path $bicep 'main.parameters.json'), '{"parameters":{}}')
+            [IO.File]::WriteAllText((Join-Path $bicep 'selected.bicep'), 'param name string')
+            [IO.File]::WriteAllText((Join-Path $bicep 'selected.json'),
+                '{"$schema":"https://schema.management.azure.com/schemas/2019-04-01/deploymentParameters.json#","metadata":{"_generator":{"name":"bicep"}},"parameters":{}}')
+            [IO.File]::WriteAllText((Join-Path $bicep 'other.json'), '{"data":true}')
+            $relativeMain = Join-Path (Join-Path 'infra' 'bicep') 'main.json'
+            & git -C $fixture check-ignore -q -- $relativeMain
+            if ($LASTEXITCODE -eq 0) { throw 'The generated JSON fixture was unexpectedly ignored by Git.' }
+            if ($LASTEXITCODE -ne 1) { throw 'Could not check the generated JSON fixture.' }
+
+            & (Join-Path $fixture 'scripts\Export-EShopDemoRepo.ps1') -Destination $destination
+            Test-Path -LiteralPath (Join-Path $destination 'infra\bicep\main.json') | Should Be $false
+            Test-Path -LiteralPath (Join-Path $destination 'infra\bicep\resources.json') | Should Be $false
+            Test-Path -LiteralPath (Join-Path $destination 'infra\bicep\custom-output.json') | Should Be $false
+            Test-Path -LiteralPath (Join-Path $destination 'infra\bicep\main.parameters.json') | Should Be $true
+            Test-Path -LiteralPath (Join-Path $destination 'infra\bicep\selected.json') | Should Be $true
+            Test-Path -LiteralPath (Join-Path $destination 'infra\bicep\other.json') | Should Be $true
+        }
+        finally {
+            foreach ($path in @($fixture, $destination)) {
+                if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path -Recurse -Force }
+            }
         }
     }
 

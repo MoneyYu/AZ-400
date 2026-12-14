@@ -166,7 +166,8 @@ $destination = '<empty-class-repository-directory>'
 .\DEMO\ESHOP\scripts\Export-EShopDemoRepo.ps1 -Destination $destination
 ```
 
-匯出結果為獨立的扁平目錄，包含種子資料與管線，不包含建置輸出或可變狀態；
+匯出結果為獨立的扁平目錄，包含種子資料與管線，不包含建置輸出（含編譯後的
+Bicep JSON）或可變狀態，並保留參數 JSON；
 來源與目的地路徑不可包含符號連結或 reparse point。
 連接 Azure DevOps 前，請在匯出目錄初始化並提交獨立 Git 存放庫。下列 YAML
 路徑以扁平匯出存放庫的 checkout 根目錄為基準，不是課程存放庫根目錄。
@@ -184,6 +185,13 @@ $source = '<approved-nuget-source>'
 加上 `-UseNuGetCorePackage -CorePackageVersion 1.1.0`；使用既有 feed 時再
 加上 `-CorePackageFeed <feed-url>`。未指定 feed 時，指令會將 Core 封裝至
 自己的隔離本機 feed。使用私人 feed 前須先完成驗證，不要在 URL 中放入認證。
+指定的精確 Core 版本來自該 feed，其他相依套件則使用 `-RestoreSource` 或已
+設定的 NuGet 來源。Pipeline 08 預設從基底 feed 取得相依套件，該 feed 須透過
+upstream 提供這些套件；也可指定核准的 `dependencySource`。
+
+除非指定 `-SkipTests`，套件模式會在本機 loopback 連接埠執行解壓後的 ZIP，
+驗證交付 Core 的雜湊、應用程式識別與優惠碼價格情境。manifest 的
+`packageModeTest` 會記錄驗證證據；使用 `-SkipTests` 時狀態為 `skipped`。
 
 ### Azure 資源與 slot
 

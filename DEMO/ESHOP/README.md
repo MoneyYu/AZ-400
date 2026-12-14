@@ -200,8 +200,9 @@ $destination = '<empty-class-repository-directory>'
 ```
 
 The export is a flat, independent tree with seed data and pipelines; build
-outputs and mutable state are excluded. Source and destination paths must not
-contain symbolic links or reparse points. Initialize and commit the exported
+outputs (including compiled Bicep JSON) and mutable state are excluded, while
+parameter JSON is retained. Source and destination paths must not contain
+symbolic links or reparse points. Initialize and commit the exported
 directory as its own Git repository before connecting it to Azure DevOps.
 The YAML paths below assume that flat repository is the checkout root, not the
 course repository root.
@@ -220,6 +221,15 @@ For package mode add `-UseNuGetCorePackage -CorePackageVersion 1.1.0` and,
 for an existing feed, `-CorePackageFeed <feed-url>`. Without that feed argument
 the script packs Core into its own isolated local feed. Authenticate to a
 private feed before invoking the script; do not put credentials in the URL.
+The exact Core version comes from that feed; other dependencies use
+`-RestoreSource` or the configured NuGet sources. Pipeline 08 defaults to the
+base feed for dependencies, which must provide them through its upstreams, or
+accepts an approved `dependencySource`.
+
+Unless `-SkipTests` is specified, package mode runs the extracted ZIP on a
+local loopback port and verifies the shipped Core hash, application identity,
+and a promo-price scenario. The manifest records this evidence in
+`packageModeTest`; with `-SkipTests`, its status is `skipped`.
 
 ### Azure resources and slots
 
