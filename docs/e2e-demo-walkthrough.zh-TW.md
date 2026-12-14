@@ -203,7 +203,7 @@ $agent
 $containerId = $agent.ContainerId
 ```
 
-`WSLC` 是主要的本機 Carrier。它使用 Windows 內建的 `C:\Program Files\WSL\wslc.exe`，在本機 Build Agent Image 並立即註冊，不需要 Docker Desktop 或 ACI Image。若公司 Build 網路需要核准的 Python Index，可加入 `-PipIndexUrl 'https://<approved-python-index>'`；Script 會將它傳成 Build Argument。不得在受版控 YAML 或文件中 Hardcode 內部 URL。
+`WSLC` 是主要的本機 Carrier。它使用 Windows 內建的 `C:\Program Files\WSL\wslc.exe`，在本機 Build Agent Image 並立即註冊，不需要 Docker Desktop 或 ACI Image。若公司 Build 網路需要核准的 Python Index，可加入 `-PipIndexUrl 'https://<approved-python-index>'`；Script 會將它傳成暫時性 Build Secret 並於輸出指令中遮罩。不得在受版控 YAML 或文件中 Hardcode 內部 URL。
 
 其他支援的 Carrier：
 

@@ -1,7 +1,6 @@
 FROM ubuntu:24.04
 
 ARG DEBIAN_FRONTEND=noninteractive
-ARG PIP_INDEX_URL=""
 ENV AZURE_EXTENSION_DIR=/opt/az-extensions
 
 RUN apt-get update \
@@ -43,7 +42,9 @@ RUN curl -fsSL https://aka.ms/InstallAzureCLIDeb | bash \
     && apt-get install -y --no-install-recommends terraform \
     && rm -rf /var/lib/apt/lists/*
 
-RUN mkdir -p "$AZURE_EXTENSION_DIR" \
+RUN --mount=type=secret,id=pip_index_url \
+    mkdir -p "$AZURE_EXTENSION_DIR" \
+    && if [ -s /run/secrets/pip_index_url ]; then export PIP_INDEX_URL="$(cat /run/secrets/pip_index_url)"; fi \
     && az extension add --name azure-devops \
     && chmod -R a+rX "$AZURE_EXTENSION_DIR" \
     && curl -fsSL https://github.com/Azure/bicep/releases/latest/download/bicep-linux-x64 \

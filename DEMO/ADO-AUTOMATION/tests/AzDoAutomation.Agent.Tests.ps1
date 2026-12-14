@@ -248,6 +248,32 @@ Describe 'Self-hosted agent start dry runs' {
         $source | Should Match "\.Replace\('\{\{POOL\}\}'"
         $source | Should Match "\.Replace\('\{\{AGENT_NAME\}\}'"
     }
+
+    It 'passes PipIndexUrl through a build secret and redacts it from displayed commands' {
+        $authIndex = 'https://user:secret-pass@pypi.example.invalid/simple/'
+        $previousPat = [Environment]::GetEnvironmentVariable('AZP_TOKEN', 'Process')
+        $env:AZP_TOKEN = $testPat
+        try {
+            foreach ($carrier in @('WSLC', 'Docker')) {
+                $result = & $startScript -Carrier $carrier `
+                    -Organization 'https://dev.azure.com/example' `
+                    -PipIndexUrl $authIndex `
+                    -DryRun
+                $joined = $result.Commands -join ' '
+                $joined | Should Match '--secret id=pip_index_url,src=<temporary-pip-index-file>'
+                $joined | Should Not Match '--build-arg'
+                $joined | Should Not Match 'secret-pass'
+                $joined | Should Not Match 'pypi\.example\.invalid'
+            }
+        }
+        finally {
+            if ($null -eq $previousPat) { Remove-Item Env:\AZP_TOKEN -ErrorAction SilentlyContinue }
+            else { $env:AZP_TOKEN = $previousPat }
+        }
+        $dockerfile = Read-AgentFile (Join-Path $agentDir 'Dockerfile')
+        $dockerfile | Should Match '--mount=type=secret,id=pip_index_url'
+        $dockerfile | Should Not Match 'ARG PIP_INDEX_URL'
+    }
 }
 
 Describe 'Self-hosted agent stop dry runs' {

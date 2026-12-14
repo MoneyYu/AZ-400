@@ -117,13 +117,13 @@ $commands = [Collections.Generic.List[string]]::new()
 
 switch ($Carrier) {
     'WSLC' {
-        $buildArgs = @('build', '-t', $ImageName, '-f', $dockerfile)
+        $planBuildArgs = @('build', '-t', $ImageName, '-f', $dockerfile)
         if (-not [string]::IsNullOrWhiteSpace($PipIndexUrl)) {
-            $buildArgs += @('--build-arg', "PIP_INDEX_URL=$PipIndexUrl")
+            $planBuildArgs += @('--secret', 'id=pip_index_url,src=<temporary-pip-index-file>')
         }
-        $buildArgs += $agentDir
+        $planBuildArgs += $agentDir
         if (-not $SkipBuild) {
-            [void]$commands.Add((Format-Command $wslc $buildArgs))
+            [void]$commands.Add((Format-Command $wslc $planBuildArgs))
         }
         [void]$commands.Add((Format-Command $wslc @(
             'run', '-d', '--rm', '--name', $AgentName,
@@ -143,9 +143,22 @@ switch ($Carrier) {
         }
 
         if (-not $SkipBuild) {
-            & $wslc @buildArgs
-            if ($LASTEXITCODE -ne 0) {
-                throw "WSLC image build failed with exit code $LASTEXITCODE."
+            $pipFile = $null
+            try {
+                $buildArgs = @('build', '-t', $ImageName, '-f', $dockerfile)
+                if (-not [string]::IsNullOrWhiteSpace($PipIndexUrl)) {
+                    $pipFile = Join-Path ([IO.Path]::GetTempPath()) ".az400-pip-$([guid]::NewGuid().ToString('N')).txt"
+                    [IO.File]::WriteAllText($pipFile, $PipIndexUrl.Trim(), [Text.UTF8Encoding]::new($false))
+                    $buildArgs += @('--secret', "id=pip_index_url,src=$pipFile")
+                }
+                $buildArgs += $agentDir
+                & $wslc @buildArgs
+                if ($LASTEXITCODE -ne 0) {
+                    throw "WSLC image build failed with exit code $LASTEXITCODE."
+                }
+            }
+            finally {
+                if ($pipFile) { Remove-Item -LiteralPath $pipFile -Force -ErrorAction SilentlyContinue }
             }
         }
 
@@ -177,13 +190,13 @@ switch ($Carrier) {
     }
 
     'Docker' {
-        $buildArgs = @('build', '-t', $ImageName, '-f', $dockerfile)
+        $planBuildArgs = @('build', '-t', $ImageName, '-f', $dockerfile)
         if (-not [string]::IsNullOrWhiteSpace($PipIndexUrl)) {
-            $buildArgs += @('--build-arg', "PIP_INDEX_URL=$PipIndexUrl")
+            $planBuildArgs += @('--secret', 'id=pip_index_url,src=<temporary-pip-index-file>')
         }
-        $buildArgs += $agentDir
+        $planBuildArgs += $agentDir
         if (-not $SkipBuild) {
-            [void]$commands.Add((Format-Command 'docker' $buildArgs))
+            [void]$commands.Add((Format-Command 'docker' $planBuildArgs))
         }
         $runPlan = @(
             'run', '-d', '--rm', '--name', $AgentName,
@@ -200,9 +213,22 @@ switch ($Carrier) {
         }
         $docker = (Get-Command docker -ErrorAction Stop).Source
         if (-not $SkipBuild) {
-            & $docker @buildArgs
-            if ($LASTEXITCODE -ne 0) {
-                throw "Docker image build failed with exit code $LASTEXITCODE."
+            $pipFile = $null
+            try {
+                $buildArgs = @('build', '-t', $ImageName, '-f', $dockerfile)
+                if (-not [string]::IsNullOrWhiteSpace($PipIndexUrl)) {
+                    $pipFile = Join-Path ([IO.Path]::GetTempPath()) ".az400-pip-$([guid]::NewGuid().ToString('N')).txt"
+                    [IO.File]::WriteAllText($pipFile, $PipIndexUrl.Trim(), [Text.UTF8Encoding]::new($false))
+                    $buildArgs += @('--secret', "id=pip_index_url,src=$pipFile")
+                }
+                $buildArgs += $agentDir
+                & $docker @buildArgs
+                if ($LASTEXITCODE -ne 0) {
+                    throw "Docker image build failed with exit code $LASTEXITCODE."
+                }
+            }
+            finally {
+                if ($pipFile) { Remove-Item -LiteralPath $pipFile -Force -ErrorAction SilentlyContinue }
             }
         }
 

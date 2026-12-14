@@ -203,7 +203,7 @@ $agent
 $containerId = $agent.ContainerId
 ```
 
-`WSLC` is the primary local carrier. It uses Windows built-in `C:\Program Files\WSL\wslc.exe`, builds the agent image locally, and registers immediately. It requires neither Docker Desktop nor an ACI image. If a corporate build network needs an approved Python index, add `-PipIndexUrl 'https://<approved-python-index>'`; the script forwards it as a build argument. Never hardcode an internal URL in tracked YAML or documentation.
+`WSLC` is the primary local carrier. It uses Windows built-in `C:\Program Files\WSL\wslc.exe`, builds the agent image locally, and registers immediately. It requires neither Docker Desktop nor an ACI image. If a corporate build network needs an approved Python index, add `-PipIndexUrl 'https://<approved-python-index>'`; the script forwards it as a temporary build secret and redacts it from displayed commands. Never hardcode an internal URL in tracked YAML or documentation.
 
 Other supported carriers:
 
