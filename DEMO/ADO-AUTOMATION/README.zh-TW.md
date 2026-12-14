@@ -38,3 +38,42 @@ JSON 陣列。必要金額必須是非 null、可由
 15 個 Feature、60 個核心 Story、160 個核心 Task、45 個 Bug，以及 15 個跨領域
 Story 或 Task。eShop 的替代圖片將由後續 Web 應用程式提供，本資料集工作
 不包含該圖片。
+
+## 課堂 Project 與 Boards 設定
+
+PowerShell 7 指令碼需要 Azure CLI、Azure DevOps 擴充、已驗證的帳戶，以及對
+明確指定專案的建立或修改權限；指令碼不接受或儲存 PAT。以下預覽不會呼叫
+Azure CLI，也不會寫入輸出檔：
+
+```powershell
+pwsh -NoProfile -File .\DEMO\ADO-AUTOMATION\Initialize-Az400Demo.ps1 `
+  -Organization https://dev.azure.com/example -Project EXAMPLE -Scenario Both -DryRun
+```
+
+確認組織及專案後，若要建立**新的** Agile 專案，移除 `-DryRun` 並加上
+`-CreateProject`。不加 `-CreateProject` 重跑時，只有帶有相符情境與 run
+標記的專案會自動獲准；只有明確授權變更其他既有專案時才使用
+`-AllowExistingProject`。`Both` 會將兩個情境各 300 筆資料寫入同一指定專案；
+若需分開專案，請分別執行。初始化只驗證已提交資料，不會覆寫資料集。
+
+設定會建立團隊、區域、六個 14 天 Sprint、團隊對應與共用查詢。Sprint 5 從
+建置當天開始，進行中的 Task 會設定八小時剩餘工時。工作項目依父項優先順序
+序列建立（`-ThrottleLimit` 為上限，預設 6）。輸出 `work-item-map.json` 記錄
+組織、專案、專案 ID、情境、run ID 與種子工作項目 ID 對應；`Both` 的 `items`
+依情境分組。Git push 與 pipeline 目前尚未實作；`-SkipGitPush` 和
+`-SkipPipelines` 可略過提示。
+直接執行 `02-Seed-WorkItems.ps1` 也會將單一情境的對應表寫入 `-OutputDir`；
+不同專案或單獨情境請使用不同輸出目錄，以免覆寫先前的對應表。
+Windows MSI CLI 的包裝器會使用其內附的 Python 進入點，確保參數不變；其他
+`.cmd` shim 遇到 shell 特殊字元時會安全停止、不做字串插值。若需要這些字元，
+請使用 MSI CLI 或可執行檔進入點。
+
+若專案建立後中斷，請不加 `-CreateProject` 重跑。既有項目會依完全相符的
+seed 標籤確認後重用；若建立回應不明且查無項目，指令碼會停止而不盲目重送。
+請先檢查專案，待該項目可見後再重跑；不要為了重複 Demo 而刪除或挪用專案。
+
+執行離線自動化測試：
+
+```powershell
+pwsh -NoProfile -Command "Invoke-Pester -Script .\DEMO\ADO-AUTOMATION\tests\AzDoAutomation.Core.Tests.ps1 -PassThru"
+```

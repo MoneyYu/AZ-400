@@ -42,3 +42,51 @@ the app's year/sequence order generator does not issue. Each backlog contains
 5 Epics, 15 Features, 60 core Stories, 160 core Tasks, 45 Bugs, and 15
 cross-cutting Stories or Tasks. The eShop placeholder image is supplied by the
 future web application, not this dataset task.
+
+## Project and Boards classroom setup
+
+The PowerShell 7 scripts require Azure CLI, the Azure DevOps extension, an
+authenticated account, and permission to create or modify the explicitly
+selected project. They never accept or save a PAT. Preview without any Azure
+CLI calls or output files:
+
+```powershell
+pwsh -NoProfile -File .\DEMO\ADO-AUTOMATION\Initialize-Az400Demo.ps1 `
+  -Organization https://dev.azure.com/example -Project EXAMPLE -Scenario Both -DryRun
+```
+
+After confirming the intended organization and project, omit `-DryRun` and
+specify `-CreateProject` for a **new** Agile project. A rerun without
+`-CreateProject` is permitted automatically only for a project bearing the
+matching scenario/run marker; use `-AllowExistingProject` only when explicitly
+authorizing changes to another existing project. `Both` seeds both 300-item
+scenarios into the one named project; invoke the script separately for
+separate projects. The initializer validates the committed datasets rather than
+overwriting them.
+
+The setup creates teams, areas, six 14-day iterations, team mappings, and shared
+queries. Sprint 5 starts on the provisioning day; active tasks receive eight
+hours of remaining work. Work items are created serially in parent-first waves
+(`-ThrottleLimit` is an upper bound, default 6). The output
+`work-item-map.json` identifies the organization, project, project ID, scenario,
+run ID, and seed-to-work-item IDs. For `Both`, `items` contains a map per
+scenario. Git push and pipelines are not implemented at this stage;
+`-SkipGitPush` and `-SkipPipelines` suppress their notices.
+Running `02-Seed-WorkItems.ps1` directly also writes a scenario map to its
+`-OutputDir`; use a different output directory for each project or standalone
+scenario to avoid overwriting an earlier map. For the Windows MSI CLI, the
+wrapper uses its bundled Python entry point to preserve arguments. Other `.cmd`
+shims fail closed on shell metacharacters rather than interpolating them; use
+the MSI CLI or an executable entry point when such characters are needed.
+
+If provisioning is interrupted after project creation, rerun without
+`-CreateProject`. Existing exact seed tags are reconciled before reuse. An
+ambiguous create response with no matching item stops rather than blindly
+reposting; check the project and rerun after it is visible. Never delete or
+repurpose a project merely to repeat the demo.
+
+Run offline automation tests with:
+
+```powershell
+pwsh -NoProfile -Command "Invoke-Pester -Script .\DEMO\ADO-AUTOMATION\tests\AzDoAutomation.Core.Tests.ps1 -PassThru"
+```
