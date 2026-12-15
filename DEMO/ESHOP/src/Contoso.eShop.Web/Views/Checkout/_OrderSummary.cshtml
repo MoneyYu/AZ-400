@@ -1,0 +1,16 @@
+@model BasketPage
+<div class="table-wrap">
+    <table><thead><tr><th>Item</th><th>Quantity</th><th>Total</th></tr></thead><tbody>
+    @foreach (var line in Model.Lines)
+    {
+        <tr><td>@line.Product.Name</td><td>@line.Quantity</td><td>@line.LineTotal.ToString("C")</td></tr>
+    }
+    </tbody></table>
+</div>
+<div class="totals">
+    <div><span>Subtotal</span><span>@Model.Quote.Subtotal.ToString("C")</span></div>
+    <div><span>Discount</span><span>−@Model.Quote.Discount.ToString("C")</span></div>
+    <div><span>Tax</span><span>@Model.Quote.Tax.ToString("C")</span></div>
+    <div><span>Shipping</span><span>@Model.Quote.Shipping.ToString("C")</span></div>
+    <div class="grand-total"><span>Total</span><span>@Model.Quote.Total.ToString("C")</span></div>
+</div>

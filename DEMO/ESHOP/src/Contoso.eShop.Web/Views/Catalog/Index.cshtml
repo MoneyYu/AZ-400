@@ -1,0 +1,59 @@
+@model CatalogPage
+@{
+    ViewData["Title"] = "Catalog";
+}
+<section class="page-heading">
+    <div><p class="eyebrow">Contoso eShop</p><h1>Find something useful.</h1><p>Browse our fictional classroom catalog.</p></div>
+    <p class="count">@Model.Products.TotalCount products</p>
+</section>
+<form class="filters panel" action="/Catalog" method="get">
+    <label>Search <input name="query" value="@Model.Query" placeholder="SKU, name, or description" /></label>
+    <label>Brand <select name="brand"><option value="">All brands</option>@foreach (var name in Model.Brands) { <option value="@name" selected="@(name == Model.Brand)">@name</option> }</select></label>
+    <label>Category <select name="category"><option value="">All categories</option>@foreach (var name in Model.Categories) { <option value="@name" selected="@(name == Model.Category)">@name</option> }</select></label>
+    <label>Sort <select name="sort">
+        <option value="featured" selected="@(Model.Sort is null or "" or "featured")">Featured</option>
+        <option value="name" selected="@(Model.Sort == "name")">Name</option>
+        <option value="price" selected="@(Model.Sort == "price")">Price</option>
+        <option value="stock" selected="@(Model.Sort == "stock")">Stock</option>
+    </select></label>
+    <button class="button" type="submit">Apply</button>
+</form>
+<div class="product-grid">
+@foreach (var product in Model.Products.Items)
+{
+    <article class="product-card" data-product-sku="@product.Sku">
+        <a asp-action="Details" asp-route-sku="@product.Sku" class="product-image"><img src="~/img/catalog-placeholder.svg" alt="" /></a>
+        <div class="product-body">
+            <p class="eyebrow">@product.Brand · @product.Category</p>
+            <h2><a asp-action="Details" asp-route-sku="@product.Sku">@product.Name</a></h2>
+            <p class="muted">@product.Sku · @product.StockOnHand in stock</p>
+            <div class="card-bottom"><strong>@product.UnitPrice.ToString("C")</strong>
+                <form action="/Basket/Add" method="post" asp-antiforgery="false">
+                    @Html.AntiForgeryToken()
+                    <input type="hidden" name="sku" value="@product.Sku" />
+                    <input type="hidden" name="quantity" value="1" />
+                    <input type="hidden" name="returnUrl" value="@(Context.Request.Path + Context.Request.QueryString)" />
+                    <button class="button secondary" type="submit">Quick add</button>
+                </form>
+            </div>
+        </div>
+    </article>
+}
+</div>
+@if (Model.Products.TotalPages > 1)
+{
+    <nav class="pagination" aria-label="Catalog pages">
+        @if (Model.Products.Page > 1)
+        {
+            <a rel="prev" asp-action="Index" asp-route-page="@(Model.Products.Page - 1)" asp-route-query="@Model.Query" asp-route-brand="@Model.Brand" asp-route-category="@Model.Category" asp-route-sort="@Model.Sort">Previous</a>
+        }
+        @for (var pageNumber = 1; pageNumber <= Model.Products.TotalPages; pageNumber++)
+        {
+            <a asp-action="Index" asp-route-page="@pageNumber" asp-route-query="@Model.Query" asp-route-brand="@Model.Brand" asp-route-category="@Model.Category" asp-route-sort="@Model.Sort" aria-current="@(pageNumber == Model.Products.Page ? "page" : null)">@pageNumber</a>
+        }
+        @if (Model.Products.Page < Model.Products.TotalPages)
+        {
+            <a rel="next" asp-action="Index" asp-route-page="@(Model.Products.Page + 1)" asp-route-query="@Model.Query" asp-route-brand="@Model.Brand" asp-route-category="@Model.Category" asp-route-sort="@Model.Sort">Next</a>
+        }
+    </nav>
+}

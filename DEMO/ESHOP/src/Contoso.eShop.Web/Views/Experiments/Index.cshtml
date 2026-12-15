@@ -1,0 +1,26 @@
+@model ExperimentDashboardPage
+@{
+    ViewData["Title"] = "Experiments";
+}
+<section class="page-heading"><div><p class="eyebrow">Feature delivery</p><h1>Experiments</h1><p>Run: @Model.Summary.RunId · @(Model.Summary.Enabled ? "50/50 experiment enabled" : "persona-targeted flag mode")</p></div></section>
+<section class="panel">
+    <h2>Checkout experiment</h2>
+    <p class="muted">Counts represent distinct sessions on this app instance. Preview checkouts are excluded.</p>
+    <div class="table-wrap"><table><thead><tr><th>Variant</th><th>Impressions</th><th>Conversions</th><th>Conversion rate</th><th>Order value</th><th>AOV</th><th>Average / P95</th></tr></thead><tbody>
+    @foreach (var row in Model.Summary.Variants)
+    {
+        <tr data-variant="@row.Variant"><td><span class="badge">@row.Variant</span> @(row.Variant == "VariantA" ? "Classic" : "Express")</td><td>@row.Impressions</td><td>@row.Conversions</td><td>@row.ConversionRate.ToString("P1")</td><td>@row.TotalOrderValue.ToString("C")</td><td>@row.AverageOrderValue.ToString("C")</td><td>@(row.AverageCheckoutDurationMs?.ToString("0") ?? "—") / @(row.P95CheckoutDurationMs?.ToString("0") ?? "—") ms</td></tr>
+    }
+    </tbody></table></div>
+    <p><a class="button secondary" href="/Checkout?variant=A">Preview Variant A</a> <a class="button secondary" href="/Checkout?variant=B">Preview Variant B</a></p>
+    <p class="muted">Add an item to the basket before opening a preview. <a href="/api/experiments/summary">View JSON summary</a>.</p>
+</section>
+<section class="panel section-gap">
+    <h2>Feature flags for @Model.Persona</h2>
+    <div class="table-wrap"><table><thead><tr><th>Feature</th><th>Current value</th></tr></thead><tbody>
+    @foreach (var flag in Model.Flags)
+    {
+        <tr data-feature="@flag.Key"><td>@flag.Key</td><td>@(flag.Value ? "On" : "Off")</td></tr>
+    }
+    </tbody></table></div>
+</section>

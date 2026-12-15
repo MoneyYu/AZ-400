@@ -1,0 +1,57 @@
+@inject BuildInfo Build
+@{
+    var persona = Personas.Current(Context);
+    var returnUrl = Context.Request.Path + Context.Request.QueryString;
+}
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <script>
+        (() => {
+          const param = new URLSearchParams(window.location.search).get("scoutTheme");
+          const theme =
+            param || (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+          document.documentElement.setAttribute("data-theme", theme);
+        })();
+    </script>
+    <title>@ViewData["Title"] · Contoso eShop</title>
+    <link rel="stylesheet" href="~/css/site.css" asp-append-version="true" />
+</head>
+<body>
+    <header class="site-header">
+        <div class="shell header-row">
+            <a class="brand" href="/Catalog">Contoso <strong>eShop</strong></a>
+            <nav aria-label="Primary">
+                <a href="/Catalog">Catalog</a>
+                <a href="/Basket">Basket</a>
+                <a href="/Orders">Orders</a>
+                <a href="/Experiments">Experiments</a>
+                <a href="/Admin/Catalog">Admin Catalog</a>
+            </nav>
+            <form id="persona-form" action="/Persona/Set" method="post" asp-antiforgery="false" class="persona" data-persona="@persona">
+                @Html.AntiForgeryToken()
+                <input type="hidden" name="returnUrl" value="@returnUrl" />
+                <label for="persona">Persona</label>
+                <select id="persona" name="persona">
+                    @foreach (var value in Personas.All)
+                    {
+                        <option value="@value" selected="@(value == persona)">@value</option>
+                    }
+                </select>
+                <button type="submit" class="button secondary">Switch</button>
+            </form>
+        </div>
+    </header>
+    <aside class="announcement" aria-label="Release announcement">
+        <div class="shell"><strong>Q4 Release Announcement</strong> <span>v1.0 · Explore our latest shopping experience.</span></div>
+    </aside>
+    <main class="shell main-content">
+        @RenderBody()
+    </main>
+    <footer class="site-footer">
+        <div class="shell">Contoso eShop · version @Build.Version · Git @Build.GitSha · @Build.SlotRole</div>
+    </footer>
+</body>
+</html>

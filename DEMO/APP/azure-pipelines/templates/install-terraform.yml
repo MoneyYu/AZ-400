@@ -1,0 +1,24 @@
+steps:
+  - bash: |
+      set -euo pipefail
+      if command -v terraform >/dev/null 2>&1; then
+        terraform version
+        exit 0
+      fi
+      version=1.10.5
+      case "$(uname -m)" in
+        x86_64) arch=amd64 ;;
+        aarch64|arm64) arch=arm64 ;;
+        *) echo "Unsupported Terraform architecture: $(uname -m)" >&2; exit 1 ;;
+      esac
+      bin="$AGENT_TEMPDIRECTORY/bin"
+      mkdir -p "$bin"
+      archive="terraform_${version}_linux_${arch}.zip"
+      base="https://releases.hashicorp.com/terraform/$version"
+      curl -fsSL "$base/$archive" -o "$bin/$archive"
+      curl -fsSL "$base/terraform_${version}_SHA256SUMS" -o "$bin/checksums.txt"
+      (cd "$bin" && grep "  $archive$" checksums.txt | sha256sum --check)
+      unzip -o "$bin/$archive" -d "$bin"
+      echo "##vso[task.prependpath]$bin"
+      "$bin/terraform" version
+    displayName: Prepare Terraform

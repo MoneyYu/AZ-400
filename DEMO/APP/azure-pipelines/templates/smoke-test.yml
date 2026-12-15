@@ -15,22 +15,45 @@ parameters:
   - name: expectedSha
     type: string
     default: $(Build.SourceVersion)
+  - name: strictIdentity
+    type: boolean
+    default: false
 
 steps:
   - task: AzureCLI@2
     displayName: Smoke test health and /api/info
+    env:
+      RESOURCE_GROUP: ${{ parameters.resourceGroup }}
+      WEB_APP_NAME: ${{ parameters.webAppName }}
+      SLOT_NAME: ${{ parameters.slotName }}
+      EXPECTED_VERSION: ${{ parameters.expectedVersion }}
+      EXPECTED_SHA: ${{ parameters.expectedSha }}
+      STRICT_IDENTITY: ${{ parameters.strictIdentity }}
     inputs:
       azureSubscription: ${{ parameters.azureServiceConnection }}
       scriptType: pscore
       scriptLocation: inlineScript
       inlineScript: |
+        $ErrorActionPreference = 'Stop'
+        foreach ($value in @($env:RESOURCE_GROUP, $env:WEB_APP_NAME)) {
+          if ([string]::IsNullOrWhiteSpace($value) -or $value -match '[<>]') { throw 'Set resource group and web app name.' }
+        }
+        if ($env:STRICT_IDENTITY -eq 'True' -and $env:EXPECTED_SHA -notmatch '^[0-9a-fA-F]{40}$') {
+          throw 'Strict smoke tests require a full expected source SHA.'
+        }
         $slotArgs = @{}
-        $slot = '${{ parameters.slotName }}'
+        $slot = $env:SLOT_NAME
         if (-not [string]::IsNullOrWhiteSpace($slot) -and $slot -ne 'production') {
           $slotArgs.Slot = $slot
         }
         ./scripts/Deploy-WebAppSlot.ps1 -VerifyOnly @slotArgs `
-          -ResourceGroup '${{ parameters.resourceGroup }}' `
-          -WebAppName '${{ parameters.webAppName }}' `
-          -ExpectedVersion '${{ parameters.expectedVersion }}' `
-          -ExpectedSha '${{ parameters.expectedSha }}'
+          -ResourceGroup $env:RESOURCE_GROUP -WebAppName $env:WEB_APP_NAME `
+          -ExpectedVersion $env:EXPECTED_VERSION -ExpectedSha $env:EXPECTED_SHA
+        if ($env:STRICT_IDENTITY -eq 'True') {
+          $args = @('webapp','show','--resource-group',$env:RESOURCE_GROUP,'--name',$env:WEB_APP_NAME,'--query','defaultHostName','-o','tsv')
+          if ($slotArgs.Slot) { $args += @('--slot', $slotArgs.Slot) }
+          $siteHost = az @args
+          if ($LASTEXITCODE -ne 0 -or -not $siteHost) { throw 'Could not resolve the slot hostname.' }
+          ./scripts/Assert-DemoInfo.ps1 -BaseUrl "https://$($siteHost.Trim())" `
+            -ExpectedVersion $env:EXPECTED_VERSION -ExpectedSha $env:EXPECTED_SHA | Out-Null
+        }

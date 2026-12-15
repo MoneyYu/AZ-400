@@ -1,0 +1,56 @@
+# Enable CheckoutExperiment__Enabled and set CheckoutExperiment__RunId first.
+# This deliberately writes real demo orders; use only a disposable environment.
+trigger: none
+pr: none
+
+parameters:
+  - name: productionBaseUrl
+    type: string
+    default: <https://app.azurewebsites.net>
+  - name: experimentRunId
+    type: string
+    default: <experiment-run-id>
+  - name: sessions
+    type: number
+    default: 200
+  - name: completeEvery
+    type: number
+    default: 5
+  - name: agentPool
+    type: string
+    default: AZ400-SelfHosted-Sandbox
+
+stages:
+  - stage: Experiment
+    pool:
+      ${{ if eq(parameters.agentPool, 'Hosted') }}:
+        vmImage: ubuntu-latest
+      ${{ else }}:
+        name: ${{ parameters.agentPool }}
+        demands:
+          - Agent.OS -equals Linux
+    displayName: Observe the measured checkout experiment
+    jobs:
+      - job: GenerateSessions
+        displayName: Generate distinct shopper sessions
+        timeoutInMinutes: 45
+        steps:
+          - checkout: self
+          - pwsh: |
+              $ErrorActionPreference = 'Stop'
+              $uri = $null
+              if (-not [Uri]::TryCreate($env:PRODUCTION_BASE_URL, [UriKind]::Absolute, [ref]$uri) -or
+                  $uri.Scheme -ne 'https' -or $env:EXPERIMENT_RUN_ID -match '[<>]' -or
+                  [string]::IsNullOrWhiteSpace($env:EXPERIMENT_RUN_ID)) {
+                throw 'Provide the demo HTTPS origin and the enabled experiment run ID.'
+              }
+              ./scripts/Generate-TrafficAndExperiments.ps1 -BaseUrl $env:PRODUCTION_BASE_URL `
+                -Sessions ([int]$env:SESSIONS) -CompleteEvery ([int]$env:COMPLETE_EVERY) `
+                -ExpectedRunId $env:EXPERIMENT_RUN_ID
+              Write-Host 'The live /api/experiments/summary above is process-local.'
+            displayName: Drive and inspect measured checkout sessions
+            env:
+              PRODUCTION_BASE_URL: ${{ parameters.productionBaseUrl }}
+              EXPERIMENT_RUN_ID: ${{ parameters.experimentRunId }}
+              SESSIONS: ${{ parameters.sessions }}
+              COMPLETE_EVERY: ${{ parameters.completeEvery }}

@@ -3,7 +3,7 @@
 > English is the primary version. [Traditional Chinese](README.zh-TW.md)
 
 `TERRAFORM\` provisions the trainer backup environment for the active Northwind OrderOps demo. It
-uses the familiar layout from `MoneyYu/AZ-104/TERRAFORM`: `MAIN.tf` owns providers, variables,
+uses the familiar AZ-104 reference `TERRAFORM\` layout: `MAIN.tf` owns providers, variables,
 locals, shared tags, and the resource group; `MOD.tf` contains the lab resources and data-plane
 hooks; `OUTPUT.tf` exposes the classroom endpoints.
 
@@ -72,7 +72,7 @@ With the default `enable_data_plane = true`, Terraform runs three ordered PowerS
 
 1. `scripts\01-seed-data-plane.ps1`
    - uploads invoice and inspection assets;
-   - inserts the 12 catalog records and 15 order records;
+   - inserts 120 catalog SKUs and 240 historical orders;
    - writes App Configuration settings and feature flags;
    - creates the Key Vault demo secret.
 2. `scripts\02-deploy-demo-app.ps1`
@@ -135,8 +135,8 @@ Expected evidence:
 - three slots return `200` from `/health/ready`;
 - production `/api/info` reports `v1.0.0`;
 - staging and canary `/api/info` report `v1.1.0`;
-- the catalog page shows 12 products;
-- the order page shows the seeded historical orders;
+- the catalog page shows 120 catalog SKUs;
+- the order page shows 240 historical orders;
 - invoice PDFs and inspection PNGs open;
 - App Configuration flags change UI behavior after refresh;
 - Application Insights already contains normal request data.

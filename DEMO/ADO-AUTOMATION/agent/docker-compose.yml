@@ -1,0 +1,13 @@
+services:
+  agent:
+    image: ${AZ400_AGENT_IMAGE:-az400-selfhosted-agent:latest}
+    build:
+      context: .
+      dockerfile: Dockerfile
+    environment:
+      AZP_URL: ${AZP_URL:?Set AZP_URL to the Azure DevOps organization URL}
+      AZP_TOKEN: ${AZP_TOKEN:?Set AZP_TOKEN to an Agent Pools PAT}
+      AZP_POOL: ${AZP_POOL:-AZ400-SelfHosted-Sandbox}
+      AZP_AGENT_NAME: ${AZP_AGENT_NAME:-az400-docker}
+      OS_CARRIER: Docker
+    restart: "no"

@@ -1,0 +1,53 @@
+# Before this run, set CheckoutExperiment__Enabled=true and
+# CheckoutExperiment__RunId to experimentRunId on production; restore them manually afterward.
+trigger: none
+pr: none
+
+parameters:
+  - name: productionBaseUrl
+    type: string
+    default: <https://app.azurewebsites.net>
+  - name: sessions
+    type: number
+    default: 200
+  - name: experimentRunId
+    type: string
+    default: q4-demo-01
+  - name: agentPool
+    type: string
+    default: AZ400-SelfHosted-Sandbox
+
+stages:
+  - stage: Experiment
+    displayName: Observe A/B checkout
+    pool:
+      ${{ if eq(parameters.agentPool, 'Hosted') }}:
+        vmImage: ubuntu-latest
+      ${{ else }}:
+        name: ${{ parameters.agentPool }}
+        demands:
+          - Agent.OS -equals Linux
+    jobs:
+      - job: GenerateSessions
+        displayName: Generate stable shopper sessions
+        timeoutInMinutes: 45
+        steps:
+          - checkout: self
+          - pwsh: |
+              $ErrorActionPreference = 'Stop'
+              if ($env:PRODUCTION_BASE_URL -notmatch '^https://') {
+                throw 'Provide a production HTTPS URL and enable the experiment settings first.'
+              }
+              ./scripts/Generate-AbExperimentTraffic.ps1 -ProductionBaseUrl $env:PRODUCTION_BASE_URL `
+                -Sessions ([int]$env:SESSIONS) -ExperimentRunId $env:EXPERIMENT_RUN_ID
+              Write-Host 'After ingestion, run query 8 in observability/kql-queries.kql in Application Insights Logs.'
+            displayName: Drive and inspect experiment
+            env:
+              PRODUCTION_BASE_URL: ${{ parameters.productionBaseUrl }}
+              SESSIONS: ${{ parameters.sessions }}
+              EXPERIMENT_RUN_ID: ${{ parameters.experimentRunId }}
+          - task: PublishPipelineArtifact@1
+            displayName: Publish delayed KQL
+            inputs:
+              targetPath: $(Build.SourcesDirectory)/observability/kql-queries.kql
+              artifact: experiment-kql

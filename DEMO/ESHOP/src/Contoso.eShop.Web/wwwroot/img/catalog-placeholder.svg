@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 180" role="img" aria-labelledby="title">
+  <title id="title">Fictional product illustration</title>
+  <rect width="320" height="180" fill="#f5f5f5"/>
+  <circle cx="160" cy="90" r="60" fill="#dedede"/>
+  <path d="M127 75h66l-6 55h-54z" fill="#fcfbf8" stroke="#919191" stroke-width="3" stroke-linejoin="round"/>
+  <path d="M145 75V62a15 15 0 0 1 30 0v13" fill="none" stroke="#919191" stroke-width="3" stroke-linecap="round"/>
+  <path d="M150 98h20" stroke="#b11f4b" stroke-width="4" stroke-linecap="round"/>
+</svg>

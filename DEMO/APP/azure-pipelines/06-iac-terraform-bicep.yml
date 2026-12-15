@@ -7,10 +7,10 @@ pr:
       - main
       - master
 
-pool:
-  vmImage: ubuntu-latest
-
 parameters:
+  - name: agentPool
+    type: string
+    default: AZ400-SelfHosted-Sandbox
   - name: azureServiceConnection
     displayName: Azure service connection
     type: string
@@ -34,18 +34,20 @@ parameters:
 stages:
   - stage: Validate
     displayName: fmt validate bicep build
+    pool:
+      ${{ if eq(parameters.agentPool, 'Hosted') }}:
+        vmImage: ubuntu-latest
+      ${{ else }}:
+        name: ${{ parameters.agentPool }}
+        demands:
+          - Agent.OS -equals Linux
     jobs:
       - job: Validate
         steps:
+          # Uses command -v terraform first; the fallback writes to $(Agent.TempDirectory)/bin.
+          - template: templates/install-terraform.yml
           - script: |
               set -euo pipefail
-              version=$(curl -fsSL https://checkpoint-api.hashicorp.com/v1/check/terraform | jq -r .current_version)
-              curl -fsSL "https://releases.hashicorp.com/terraform/${version}/terraform_${version}_linux_amd64.zip" -o terraform.zip
-              unzip -o terraform.zip
-              sudo mv terraform /usr/local/bin/terraform
-              terraform version
-            displayName: Install Terraform
-          - script: |
               terraform -chdir=TERRAFORM fmt -check
               terraform -chdir=TERRAFORM init -backend=false
               terraform -chdir=TERRAFORM validate
@@ -61,32 +63,43 @@ stages:
                 az bicep build --file infra/bicep/main.bicep --outfile dist/main.json
                 if ($LASTEXITCODE -ne 0) { throw "az bicep build failed." }
 
-  - stage: Plan
-    displayName: plan and what-if
-    dependsOn: Validate
-    condition: and(succeeded(), ne('${{ parameters.action }}', 'validate'))
-    jobs:
-      - job: Plan
-        steps:
-          - script: |
-              set -euo pipefail
-              version=$(curl -fsSL https://checkpoint-api.hashicorp.com/v1/check/terraform | jq -r .current_version)
-              curl -fsSL "https://releases.hashicorp.com/terraform/${version}/terraform_${version}_linux_amd64.zip" -o terraform.zip
-              unzip -o terraform.zip
-              sudo mv terraform /usr/local/bin/terraform
-            displayName: Install Terraform
-          - task: AzureCLI@2
-            displayName: Terraform plan and Bicep what-if
-            inputs:
-              azureSubscription: ${{ parameters.azureServiceConnection }}
-              scriptType: pscore
-              scriptLocation: inlineScript
-              inlineScript: |
-                $env:ARM_SUBSCRIPTION_ID = (az account show --query id -o tsv).Trim()
-                terraform -chdir=TERRAFORM init -backend=false
-                terraform -chdir=TERRAFORM plan -input=false -lock=false -var "group_postfix=${{ parameters.groupPostfix }}"
-                if ($LASTEXITCODE -ne 0) { throw "terraform plan failed." }
-                $whatIf = @('deployment','group','what-if','--resource-group','${{ parameters.resourceGroup }}','--template-file','infra/bicep/main.bicep')
-                if (Test-Path infra/bicep/main.bicepparam) { $whatIf += @('--parameters','infra/bicep/main.bicepparam') }
-                az @whatIf
-                if ($LASTEXITCODE -ne 0) { throw "az deployment group what-if failed." }
+  - ${{ if eq(parameters.action, 'plan') }}:
+    - stage: Plan
+      displayName: plan and what-if
+      dependsOn: Validate
+      condition: and(succeeded(), ne(variables['Build.Reason'], 'PullRequest'))
+      pool:
+        ${{ if eq(parameters.agentPool, 'Hosted') }}:
+          vmImage: ubuntu-latest
+        ${{ else }}:
+          name: ${{ parameters.agentPool }}
+          demands:
+            - Agent.OS -equals Linux
+      jobs:
+        - job: Plan
+          steps:
+            - template: templates/install-terraform.yml
+            - task: AzureCLI@2
+              displayName: Terraform plan and Bicep what-if
+              env:
+                RESOURCE_GROUP: ${{ parameters.resourceGroup }}
+                GROUP_POSTFIX: ${{ parameters.groupPostfix }}
+                SERVICE_CONNECTION: ${{ parameters.azureServiceConnection }}
+              inputs:
+                azureSubscription: ${{ parameters.azureServiceConnection }}
+                scriptType: pscore
+                scriptLocation: inlineScript
+                inlineScript: |
+                  foreach ($value in @($env:RESOURCE_GROUP, $env:GROUP_POSTFIX, $env:SERVICE_CONNECTION)) {
+                    if ([string]::IsNullOrWhiteSpace($value) -or $value -match '[<>]') { throw 'Set the service connection, resource group and group postfix.' }
+                  }
+                  $env:ARM_SUBSCRIPTION_ID = (az account show --query id -o tsv).Trim()
+                  if ($LASTEXITCODE -ne 0 -or -not $env:ARM_SUBSCRIPTION_ID) { throw 'Could not resolve the Azure subscription.' }
+                  terraform -chdir=TERRAFORM init -backend=false
+                  if ($LASTEXITCODE -ne 0) { throw 'terraform init failed.' }
+                  terraform -chdir=TERRAFORM plan -input=false -lock=false -var "group_postfix=$env:GROUP_POSTFIX"
+                  if ($LASTEXITCODE -ne 0) { throw "terraform plan failed." }
+                  $whatIf = @('deployment','group','what-if','--resource-group',$env:RESOURCE_GROUP,'--template-file','infra/bicep/main.bicep')
+                  if (Test-Path infra/bicep/main.bicepparam) { $whatIf += @('--parameters','infra/bicep/main.bicepparam') }
+                  az @whatIf
+                  if ($LASTEXITCODE -ne 0) { throw "az deployment group what-if failed." }

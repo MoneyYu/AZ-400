@@ -26,7 +26,7 @@
 
 <partial name="_FormErrors" model="Model" />
 
-<form method="post" asp-controller="Orders" asp-action="Place" class="express" data-order-form="express" data-quote-url="/api/orders/quote">
+<form method="post" asp-controller="Orders" asp-action="Place" asp-route-variant="@Model.PreviewVariant" class="express" data-order-form="express" data-quote-url="/api/orders/quote">
     <div class="express__main">
         <section class="card" data-express-ship>
             <header class="card__head"><h2>Ship to</h2></header>

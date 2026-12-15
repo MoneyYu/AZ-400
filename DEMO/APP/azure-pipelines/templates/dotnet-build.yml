@@ -29,38 +29,58 @@ steps:
 
   - task: PowerShell@2
     displayName: Build, test, and package
+    env:
+      APP_VERSION: ${{ parameters.version }}
+      APP_CONFIGURATION: ${{ parameters.configuration }}
+      SKIP_TESTS: ${{ parameters.skipTests }}
     inputs:
       pwsh: true
       targetType: inline
       script: |
-        $version = '${{ parameters.version }}'
-        if ([string]::IsNullOrWhiteSpace($version) -or $version -eq 'auto') {
-          $version = "1.0.$env:BUILD_BUILDID"
+        $ErrorActionPreference = 'Stop'
+        $versionInfo = ./scripts/Resolve-DemoVersion.ps1 -Version $env:APP_VERSION -BuildId $env:BUILD_BUILDID
+        $version = $versionInfo.Version
+        if ($env:BUILD_SOURCEVERSION -notmatch '^[0-9a-fA-F]{40}$') {
+          throw 'A full source commit SHA is required for the CI artifact.'
         }
         $arguments = @{
           Version = $version
           CommitSha = $env:BUILD_SOURCEVERSION
-          Configuration = '${{ parameters.configuration }}'
-          SkipTests = ('${{ parameters.skipTests }}' -eq 'True')
+          Configuration = $env:APP_CONFIGURATION
+          TestResultsDirectory = (Join-Path $env:BUILD_ARTIFACTSTAGINGDIRECTORY 'test-results')
+          SkipTests = ($env:SKIP_TESTS -eq 'True')
         }
         ./scripts/Build-DeployPackage.ps1 @arguments
+        $packageName = "northwind-orderops-$version.zip"
+        $package = Get-Item -LiteralPath (Join-Path 'dist' $packageName)
+        $drop = Join-Path $env:BUILD_ARTIFACTSTAGINGDIRECTORY 'drop'
+        if (Test-Path -LiteralPath $drop) { Remove-Item -LiteralPath $drop -Recurse -Force }
+        New-Item -ItemType Directory -Path $drop -Force | Out-Null
+        Copy-Item -LiteralPath $package.FullName -Destination (Join-Path $drop $packageName)
+        @{
+          version = $version
+          sourceSha = $env:BUILD_SOURCEVERSION
+          package = $packageName
+          sha256 = (Get-FileHash -LiteralPath $package.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+        } | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $drop 'manifest.json') -Encoding utf8
+        Write-Host "CI artifact: $packageName, version=$version, source=$env:BUILD_SOURCEVERSION"
 
   - task: PublishTestResults@2
     displayName: Publish test results
     condition: and(always(), ne('${{ parameters.skipTests }}', true))
     inputs:
       testResultsFormat: VSTest
-      testResultsFiles: dist/test-results/**/*.trx
+      testResultsFiles: $(Build.ArtifactStagingDirectory)/test-results/**/*.trx
       failTaskOnFailedTests: true
 
   - task: PublishCodeCoverageResults@2
     displayName: Publish Cobertura coverage
     condition: succeededOrFailed()
     inputs:
-      summaryFileLocation: dist/test-results/**/*cobertura.xml
+      summaryFileLocation: $(Build.ArtifactStagingDirectory)/test-results/**/*cobertura.xml
 
   - task: PublishPipelineArtifact@1
     displayName: Publish zip artifact
     inputs:
-      targetPath: dist
+      targetPath: $(Build.ArtifactStagingDirectory)/drop
       artifact: drop

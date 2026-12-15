@@ -33,6 +33,9 @@ public class OrderIdsTests
     [InlineData("ord-nw-2026-0112", "ORD-NW-2026-0112")]
     [InlineData("Ord-Nw-2026-9", "ORD-NW-2026-9")]
     [InlineData("ORD-NW-2026-0112", "ORD-NW-2026-0112")]
+    [InlineData("ord-nw-seed-0001", "ORD-NW-SEED-0001")]
+    [InlineData("Ord-Nw-Seed-0225", "ORD-NW-SEED-0225")]
+    [InlineData("ord-nw-seed-1", "ord-nw-seed-1")]
     [InlineData("custom-id", "custom-id")]
     [InlineData("ord-nw-26-1", "ord-nw-26-1")]
     public void Order_numbers_are_upper_cased_and_anything_else_is_left_alone(string typed, string expected) =>

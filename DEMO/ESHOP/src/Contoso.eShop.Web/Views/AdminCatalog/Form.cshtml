@@ -1,0 +1,30 @@
+@model AdminProductPage
+@using System.Globalization
+@{
+    ViewData["Title"] = Model.Creating ? "Create product" : "Edit product";
+}
+<p><a href="/Admin/Catalog">← Back to admin catalog</a></p>
+<section class="panel">
+    <h1>@ViewData["Title"]</h1>
+    @if (!Model.Creating) { <p class="muted">SKU: @Model.Sku · @Model.Input.Brand · @Model.Input.Category</p> }
+    <div asp-validation-summary="All" class="validation"></div>
+    <form id="product-form" action="@(Model.Creating ? "/Admin/Catalog/Create" : $"/Admin/Catalog/Edit/{Uri.EscapeDataString(Model.Sku!)}")" method="post" asp-antiforgery="false" class="form-grid">
+        @Html.AntiForgeryToken()
+        @if (Model.Creating)
+        {
+            <label>SKU <input name="Sku" value="@Model.Input.Sku" maxlength="50" required /></label>
+            <label>Brand <input name="Brand" value="@Model.Input.Brand" maxlength="80" required /></label>
+            <label>Category <input name="Category" value="@Model.Input.Category" maxlength="80" required /></label>
+        }
+        <label>Name <input name="Name" value="@Model.Input.Name" maxlength="120" required /></label>
+        <label>Price <input name="UnitPrice" type="number" step="0.01" min="0.01" value="@Model.Input.UnitPrice.ToString("0.00", CultureInfo.InvariantCulture)" required /></label>
+        <label>Stock on hand <input name="StockOnHand" type="number" min="0" value="@Model.Input.StockOnHand" required /></label>
+        <label>Reorder point <input name="ReorderPoint" type="number" min="0" value="@Model.Input.ReorderPoint" required /></label>
+        <label>Lead time (days) <input name="LeadTimeDays" type="number" min="0" max="3650" value="@Model.Input.LeadTimeDays" required /></label>
+        @if (Model.Creating)
+        {
+            <label class="wide">Description <textarea name="Description" maxlength="2000" required>@Model.Input.Description</textarea></label>
+        }
+        <button class="button" type="submit">Save product</button>
+    </form>
+</section>

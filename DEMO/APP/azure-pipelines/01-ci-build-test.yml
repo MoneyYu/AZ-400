@@ -11,10 +11,11 @@ pr:
       - main
       - master
 
-pool:
-  vmImage: ubuntu-latest
-
 parameters:
+  - name: agentPool
+    displayName: Agent pool (Hosted uses Microsoft-hosted Ubuntu)
+    type: string
+    default: AZ400-SelfHosted-Sandbox
   - name: version
     displayName: Package version
     type: string
@@ -26,6 +27,13 @@ variables:
 stages:
   - stage: Build
     displayName: Build test package
+    pool:
+      ${{ if eq(parameters.agentPool, 'Hosted') }}:
+        vmImage: ubuntu-latest
+      ${{ else }}:
+        name: ${{ parameters.agentPool }}
+        demands:
+          - Agent.OS -equals Linux
     jobs:
       - job: Build
         displayName: Build test package

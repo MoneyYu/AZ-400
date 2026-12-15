@@ -2,10 +2,20 @@
 @{
     ViewData["Title"] = "Review order";
     ViewData["PersonaReturnPath"] = "/orders/new";
+    ViewData["CheckoutPreviewVariant"] = Model.PreviewVariant;
     var form = Model.Form;
     var quote = Model.Quote;
     var pricing = quote.Pricing;
     var hasDiscount = quote.Lines.Any(line => line.Pricing.DiscountPercent > 0);
+}
+
+@if (Model.PreviewVariant is { } preview)
+{
+    <p class="note" data-experiment-preview>Trainer preview @preview: this checkout is not counted in the experiment.</p>
+}
+else if (Model.ExperimentRunId is { } runId)
+{
+    <p class="note" data-experiment-assignment>Checkout experiment @runId: Classic. Feature-flag targeting remains separate.</p>
 }
 
 <header class="page-head">
@@ -80,7 +90,7 @@
     <p class="note" data-bulk-off>Volume pricing is not switched on for you; every unit is priced at the list price.</p>
 }
 
-<form method="post" asp-controller="Orders" asp-action="Place" class="order-form" data-order-form="review">
+<form method="post" asp-controller="Orders" asp-action="Place" asp-route-variant="@Model.PreviewVariant" class="order-form" data-order-form="review">
     <input type="hidden" name="CustomerName" value="@form.CustomerName" />
     <input type="hidden" name="ContactName" value="@form.ContactName" />
     <input type="hidden" name="ContactEmail" value="@form.ContactEmail" />
@@ -110,6 +120,6 @@
     <p class="actions">
         <button class="btn btn--primary" type="submit" data-place>Place order</button>
         <button class="btn" type="button" data-history-back hidden>Back to edit</button>
-        <a class="btn btn--ghost" href="/orders/new">Start over</a>
+        <a class="btn btn--ghost" asp-controller="Orders" asp-action="New" asp-route-variant="@Model.PreviewVariant">Start over</a>
     </p>
 </form>

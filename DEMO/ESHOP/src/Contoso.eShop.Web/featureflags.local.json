@@ -1,0 +1,11 @@
+{
+  "FeatureFlags": {
+    "FreeShippingBanner": false,
+    "FlashSaleDiscount": false,
+    "CheckoutV2Experiment": false,
+    "DarkLaunchSimilarItems": false
+  },
+  "FeatureTargets": {
+    "CheckoutV2Experiment": [ "beta" ]
+  }
+}

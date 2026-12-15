@@ -1,4 +1,4 @@
-# 清掉 canary slot 的 traffic routing，production hostname 回到 100% production slot。
+# Clear routing first, then verify every cookieless response belongs to the production baseline.
 parameters:
   - name: azureServiceConnection
     type: string
@@ -6,17 +6,46 @@ parameters:
     type: string
   - name: webAppName
     type: string
+  - name: productionBaseUrl
+    type: string
+  - name: baselineSha
+    type: string
+  - name: baselineVersion
+    type: string
 
 steps:
   - task: AzureCLI@2
-    displayName: Clear traffic routing
+    displayName: Clear and verify routing
+    env:
+      RESOURCE_GROUP: ${{ parameters.resourceGroup }}
+      WEB_APP_NAME: ${{ parameters.webAppName }}
+      PRODUCTION_BASE_URL: ${{ parameters.productionBaseUrl }}
+      BASELINE_SHA: ${{ parameters.baselineSha }}
+      BASELINE_VERSION: ${{ parameters.baselineVersion }}
     inputs:
       azureSubscription: ${{ parameters.azureServiceConnection }}
       scriptType: pscore
       scriptLocation: inlineScript
       inlineScript: |
-        az webapp traffic-routing clear `
-          --resource-group '${{ parameters.resourceGroup }}' `
-          --name '${{ parameters.webAppName }}'
-        if ($LASTEXITCODE -ne 0) { throw "Could not clear traffic routing." }
-        Write-Host "Production hostname is back to 100% production-slot traffic."
+        $ErrorActionPreference = 'Stop'
+        foreach ($value in @($env:RESOURCE_GROUP, $env:WEB_APP_NAME, $env:PRODUCTION_BASE_URL)) {
+          if ([string]::IsNullOrWhiteSpace($value) -or $value -match '[<>]') { throw 'Set resource, app and production URL.' }
+        }
+        if ($env:BASELINE_SHA -notmatch '^[0-9a-fA-F]{40}$') { throw 'Set the full production baseline SHA.' }
+        $appJson = az webapp show -g $env:RESOURCE_GROUP -n $env:WEB_APP_NAME -o json
+        if ($LASTEXITCODE -ne 0) { throw 'Could not discover the production web app.' }
+        $app = $appJson | ConvertFrom-Json
+        $url = $null
+        if (-not [Uri]::TryCreate($env:PRODUCTION_BASE_URL, [UriKind]::Absolute, [ref]$url) -or
+            $url.Scheme -ne 'https' -or $url.Host -notin @($app.hostNames)) {
+          throw 'Production URL must be an HTTPS hostname assigned to this web app.'
+        }
+        az webapp traffic-routing clear --resource-group $env:RESOURCE_GROUP --name $env:WEB_APP_NAME
+        if ($LASTEXITCODE -ne 0) { throw 'Could not clear canary routing.' }
+        ./scripts/Resolve-DemoVersion.ps1 -Version $env:BASELINE_VERSION | Out-Null
+        $production = ./scripts/Assert-DemoInfo.ps1 -BaseUrl $env:PRODUCTION_BASE_URL -ExpectedSha $env:BASELINE_SHA -ExpectedVersion $env:BASELINE_VERSION
+        ./scripts/Invoke-DemoTraffic.ps1 -BaseUrl $env:PRODUCTION_BASE_URL -Path /api/info `
+          -MaxRequests 100 -IntervalMilliseconds 30 -FailUnderPercent 100 `
+          -ExpectedShas @($env:BASELINE_SHA) -RequireExactSha -ExpectedSlots @($production.slot) `
+          -ExpectedVersionBySha @{ $env:BASELINE_SHA = $env:BASELINE_VERSION }
+        Write-Host 'Every sampled response came from the production baseline after routing was cleared.'

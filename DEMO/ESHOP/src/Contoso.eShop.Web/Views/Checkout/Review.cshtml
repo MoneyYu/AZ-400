@@ -1,0 +1,21 @@
+@model CheckoutPage
+@{
+    ViewData["Title"] = "Review order";
+}
+<section data-checkout-variant="@Model.Variant" data-preview="@Model.Preview.ToString().ToLowerInvariant()">
+    <div class="page-heading"><div><p class="eyebrow">Classic · step 2 of 2</p><h1>Review your order</h1></div><a href="/Checkout">Edit shipping</a></div>
+    @if (Model.Preview) { <p class="panel">Preview only: this checkout is excluded from experiment measurements.</p> }
+    <div class="detail-grid section-gap">
+        <section class="panel">
+            <h2>Ship to</h2>
+            <p>@Model.Input.Name<br />@Model.Input.Line1<br />@Model.Input.City, @Model.Input.State @Model.Input.PostalCode<br />@Model.Input.Country</p>
+            <p>@Model.Input.Email · @Model.Input.Phone</p>
+            <form id="place-order-form" action="/Checkout/Place" method="post" asp-antiforgery="false">
+                @Html.AntiForgeryToken()
+                <input type="hidden" name="ticket" value="@Model.Ticket" />
+                <button class="button" type="submit">Place order</button>
+            </form>
+        </section>
+        <section class="panel"><h2>Order summary</h2><partial name="_OrderSummary" model="Model.Basket" /></section>
+    </div>
+</section>

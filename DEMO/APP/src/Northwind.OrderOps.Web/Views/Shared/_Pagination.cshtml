@@ -1,0 +1,43 @@
+@using Microsoft.AspNetCore.WebUtilities
+@model PaginationViewModel
+@{
+    var pages = new SortedSet<int> { 1, Model.TotalPages };
+    var first = Math.Max(1, Model.Page - 2);
+    var last = (int)Math.Min(Model.TotalPages, (long)Model.Page + 2);
+    foreach (var number in Enumerable.Range(first, last - first + 1))
+    {
+        pages.Add(number);
+    }
+
+    string PageUrl(int number)
+    {
+        var query = new Dictionary<string, string?>(Model.Filters, StringComparer.OrdinalIgnoreCase)
+        {
+            ["page"] = number.ToString(System.Globalization.CultureInfo.InvariantCulture),
+            ["pageSize"] = Model.PageSize.ToString(System.Globalization.CultureInfo.InvariantCulture),
+        };
+        return QueryHelpers.AddQueryString(Model.Path, query);
+    }
+
+    var previous = 0;
+}
+<nav class="actions" aria-label="Pagination" data-pagination>
+    <span data-page-summary>Page @Model.Page of @Model.TotalPages</span>
+    @if (Model.Page > 1)
+    {
+        <a class="btn btn--small" href="@PageUrl(Model.Page - 1)" data-page-previous>Previous</a>
+    }
+    @foreach (var number in pages)
+    {
+        @if (number - previous > 1)
+        {
+            <span aria-hidden="true">&hellip;</span>
+        }
+        <a class="btn btn--small" href="@PageUrl(number)" data-page="@number" aria-current="@(number == Model.Page ? "page" : null)">@number</a>
+        previous = number;
+    }
+    @if (Model.Page < Model.TotalPages)
+    {
+        <a class="btn btn--small" href="@PageUrl(Model.Page + 1)" data-page-next>Next</a>
+    }
+</nav>

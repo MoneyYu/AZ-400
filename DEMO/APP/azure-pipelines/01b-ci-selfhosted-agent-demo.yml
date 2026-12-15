@@ -1,0 +1,84 @@
+# Manual carrier-routing demonstration. WindowsSandbox needs its dedicated capability.
+trigger: none
+pr: none
+
+parameters:
+  - name: targetCarrier
+    type: string
+    default: Linux
+    values:
+      - Linux
+      - WindowsSandbox
+  - name: agentPool
+    type: string
+    default: AZ400-SelfHosted-Sandbox
+
+stages:
+  - stage: AgentDemo
+    displayName: Agent carrier demonstration
+    jobs:
+      - job: InspectCarrier
+        displayName: Inspect and test carrier
+        pool:
+          ${{ if eq(parameters.agentPool, 'Hosted') }}:
+            vmImage: ubuntu-latest
+          ${{ elseif eq(parameters.targetCarrier, 'WindowsSandbox') }}:
+            name: ${{ parameters.agentPool }}
+            demands:
+              - Agent.OS -equals Windows_NT
+              - OS_CARRIER -equals WindowsSandbox
+          ${{ else }}:
+            name: ${{ parameters.agentPool }}
+            demands:
+              - Agent.OS -equals Linux
+        steps:
+          - checkout: self
+          - task: PowerShell@2
+            displayName: Inspect agent and run tests
+            env:
+              TARGET_CARRIER: ${{ parameters.targetCarrier }}
+              SELECTED_POOL: ${{ parameters.agentPool }}
+              SYSTEM_ACCESSTOKEN: $(System.AccessToken)
+            inputs:
+              pwsh: true
+              targetType: inline
+              script: |
+                $ErrorActionPreference = 'Stop'
+                if ($env:SELECTED_POOL -eq 'Hosted' -and $env:TARGET_CARRIER -ne 'Linux') {
+                  throw 'Hosted selects ubuntu-latest; WindowsSandbox requires a self-hosted Windows carrier.'
+                }
+                $expectedOs = if ($env:TARGET_CARRIER -eq 'Linux') { 'Linux' } else { 'Windows_NT' }
+                if ($env:AGENT_OS -ne $expectedOs) { throw "Expected $expectedOs, received $env:AGENT_OS." }
+                Write-Host "Agent=$env:AGENT_NAME OS=$env:AGENT_OS Image=$env:IMAGEOS Machine=$env:AGENT_MACHINENAME"
+                Write-Host "OS description=$([Runtime.InteropServices.RuntimeInformation]::OSDescription)"
+                if ($env:SELECTED_POOL -ne 'Hosted') {
+                  try {
+                    $caps = ./scripts/Get-DemoAgentCapabilities.ps1 -CollectionUrl $env:SYSTEM_COLLECTIONURI `
+                      -PoolName $env:SELECTED_POOL -AgentId $env:AGENT_ID
+                    Write-Host "Registered capabilities: Agent.OS=$($caps.AgentOS) OS_CARRIER=$($caps.Carrier) DOCKER_DAEMON=$($caps.DockerDaemon)"
+                  }
+                  catch {
+                    Write-Warning 'Registered capabilities unavailable: grant the job identity agent pool View permission.'
+                    $matched = if ($env:TARGET_CARRIER -eq 'WindowsSandbox') {
+                      'Agent.OS=Windows_NT; OS_CARRIER=WindowsSandbox'
+                    } else { 'Agent.OS=Linux' }
+                    Write-Host "Matched scheduler demands: $matched."
+                  }
+                }
+                else { Write-Host "Hosted agent OS: $env:AGENT_OS; self-hosted capability lookup not applicable." }
+                Write-Host "Job=$env:AGENT_JOBNAME TF_BUILD=$env:TF_BUILD token-present=$(-not [string]::IsNullOrWhiteSpace($env:SYSTEM_ACCESSTOKEN))"
+                pwsh -Version
+                if ($LASTEXITCODE -ne 0) { throw 'pwsh -Version failed.' }
+                if (Get-Command dotnet -ErrorAction SilentlyContinue) {
+                  dotnet --info
+                  if ($LASTEXITCODE -ne 0) { throw 'dotnet --info failed.' }
+                  dotnet test Northwind.OrderOps.sln -c Release
+                  if ($LASTEXITCODE -ne 0) { throw 'The existing .NET tests failed.' }
+                }
+                else { Write-Warning 'dotnet is unavailable; the test step was skipped.' }
+                if (Get-Command az -ErrorAction SilentlyContinue) {
+                  az version
+                  if ($LASTEXITCODE -ne 0) { throw 'az version failed.' }
+                }
+                else { Write-Warning 'Azure CLI is unavailable on this carrier.' }
+                Write-Host "Demands routed this job to the expected $env:TARGET_CARRIER carrier."

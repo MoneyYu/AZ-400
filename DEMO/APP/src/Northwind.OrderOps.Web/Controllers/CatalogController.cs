@@ -1,6 +1,7 @@
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.Options;
 using Northwind.OrderOps.Web.Configuration;
+using Northwind.OrderOps.Web.Domain;
 using Northwind.OrderOps.Web.Features;
 using Northwind.OrderOps.Web.Models;
 using Northwind.OrderOps.Web.Services;
@@ -17,13 +18,13 @@ public sealed class CatalogController(
     IOptionsMonitor<OrderOpsOptions> options) : Controller
 {
     [HttpGet("")]
-    public async Task<IActionResult> Index(string? q, string? category, bool inStock, CancellationToken cancellationToken)
+    public async Task<IActionResult> Index(string? q, string? category, bool inStock, string? page, string? pageSize, CancellationToken cancellationToken)
     {
         var express = await features.UseAsync(FeatureNames.ExpressCheckoutUI, cancellationToken);
         var items = await catalog.SearchAsync(q, category, inStock, cancellationToken);
         var categories = await catalog.CategoriesAsync(cancellationToken);
 
-        return View(new CatalogIndexViewModel(items, categories, q, category, inStock, express));
+        return View(new CatalogIndexViewModel(PagedResult<CatalogItem>.Create(items, page, pageSize, 24, 96), categories, q, category, inStock, express));
     }
 
     [HttpGet("{sku}")]

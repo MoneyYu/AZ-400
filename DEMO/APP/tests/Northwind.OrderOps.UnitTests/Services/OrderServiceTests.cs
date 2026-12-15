@@ -314,11 +314,16 @@ public class OrderServiceTests
     [Fact]
     public async Task Order_ids_are_found_whatever_the_letter_case_even_when_the_store_is_case_sensitive()
     {
-        using var app = TestApp.Create(orders: [Sample.ExistingOrder("ORD-NW-2026-0112", "2026-02-21")]);
+        using var app = TestApp.Create(orders:
+        [
+            Sample.ExistingOrder("ORD-NW-2026-0112", "2026-02-21"),
+            Sample.ExistingOrder("ORD-NW-SEED-0001", "2026-02-22"),
+        ]);
         using var scope = app.As("alice");
 
         Assert.NotNull(await scope.Orders.FindAsync("ORD-NW-2026-0112"));
         Assert.NotNull(await scope.Orders.FindAsync("ord-nw-2026-0112"));
+        Assert.NotNull(await scope.Orders.FindAsync("ord-nw-seed-0001"));
         Assert.Null(await scope.Orders.FindAsync("ORD-NW-2026-0999"));
         Assert.Null(await scope.Orders.FindAsync("..\\evil"));
     }

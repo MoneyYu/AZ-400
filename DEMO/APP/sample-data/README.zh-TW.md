@@ -8,8 +8,8 @@
 
 | 檔案 | 資料結構 |
 | --- | --- |
-| `seed-catalog.json` | 12 項零件，包含固定的 `id`、`sku`、`name`、`category`、`description`、`unitPrice`、整數 `stockOnHand`、`reorderPoint`、`leadTimeDays`，以及 `imageFile`。庫存為當下快照，不是根據歷史訂單計算。 |
-| `seed-orders.json` | 15 筆訂單，包含 `id`、ISO `orderDate`（`YYYY-MM-DD`）、`customerName`、`status`、`contact`（`name`、`email`、`phone`）、`shippingAddress`（`line1`、`city`、`state`、`postalCode`、`country`）、`lineItems`、`subtotal`、`discount`、`tax`、`total` 及可為 `null` 的 `attachmentFile`。每個明細包含型錄的 `sku`、整數 `quantity`、`unitPrice` 與 `lineTotal`。 |
+| `seed-catalog.json` | 120 項零件，包含固定的 `id`、`sku`、`name`、`category`、`description`、`unitPrice`、整數 `stockOnHand`、`reorderPoint`、`leadTimeDays`，以及 `imageFile`。庫存為當下快照，不是根據歷史訂單計算。 |
+| `seed-orders.json` | 240 筆訂單，包含 `id`、ISO `orderDate`（`YYYY-MM-DD`）、`customerName`、`status`、`contact`（`name`、`email`、`phone`）、`shippingAddress`（`line1`、`city`、`state`、`postalCode`、`country`）、`lineItems`、`subtotal`、`discount`、`tax`、`total` 及可為 `null` 的 `attachmentFile`。每個明細包含型錄的 `sku`、整數 `quantity`、`unitPrice` 與 `lineTotal`。 |
 | `backlog-seed.json` | 2 個 Epic、4 個 Feature、10 個 Story。每筆包含 `type`、`id`、`title`、`description`、`parentId`、`labels`、`storyPoints`、`priority`、`acceptanceCriteria` 與相對於存放庫根目錄的 `linkedDemoPath`。Epic 無上層，Feature 隸屬 Epic，Story 隸屬 Feature。僅 Story 有點數。 |
 
 金額以十進位美元表示。`lineTotal = quantity × unitPrice`，小計為各明細合計。
@@ -23,3 +23,15 @@
 
 重設課堂環境時，將這些版本化的資料載入全新的示範資料存放區，並保留同層的
 `attachments\`。請勿匯入正式環境。
+
+型錄前 12 筆及訂單前 15 筆保留原始標準資料。在來源 repository 根目錄可使用
+PowerShell 7 於本機重新產生或驗證 Northwind 資料：
+
+```powershell
+pwsh -NoProfile -File .\DEMO\ADO-AUTOMATION\00-Generate-DemoDatasets.ps1 -Scenario NorthwindOrderOps
+pwsh -NoProfile -File .\DEMO\ADO-AUTOMATION\00-Generate-DemoDatasets.ps1 -Scenario NorthwindOrderOps -ValidateOnly
+```
+
+預設 seed 為 `4002026`；產生時會覆寫所選情境的資料，`-ValidateOnly` 則只讀取
+資料並檢查發票與圖片參照。
+產生器與標準資料快照保留在來源 repository；匯出的班級 repository 包含產生後的資料。

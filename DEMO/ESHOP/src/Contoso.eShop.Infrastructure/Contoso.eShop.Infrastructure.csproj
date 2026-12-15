@@ -1,0 +1,11 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup>
+    <ProjectReference Include="..\Contoso.eShop.Core\Contoso.eShop.Core.csproj" />
+    <PackageReference Include="Azure.Data.Tables" Version="12.13.0" />
+    <PackageReference Include="Microsoft.Extensions.Hosting.Abstractions" Version="10.0.10" />
+    <InternalsVisibleTo Include="Contoso.eShop.UnitTests" />
+  </ItemGroup>
+  <ItemGroup>
+    <Content Include="..\..\sample-data\*.json" Link="sample-data\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
+</Project>

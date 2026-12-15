@@ -1,0 +1,66 @@
+parameters:
+  - name: configuration
+    type: string
+    default: Release
+  - name: version
+    type: string
+  - name: skipTests
+    type: boolean
+    default: false
+
+steps:
+  - task: UseDotNet@2
+    displayName: Setup .NET 10
+    inputs:
+      packageType: sdk
+      version: 10.x
+
+  - task: PowerShell@2
+    displayName: Build, test and package once
+    env:
+      APP_VERSION: ${{ parameters.version }}
+      APP_CONFIGURATION: ${{ parameters.configuration }}
+      SKIP_TESTS: ${{ parameters.skipTests }}
+    inputs:
+      pwsh: true
+      targetType: inline
+      script: |
+        $ErrorActionPreference = 'Stop'
+        $versionInfo = ./scripts/Resolve-DemoVersion.ps1 -Version $env:APP_VERSION -BuildId $env:BUILD_BUILDID
+        $version = $versionInfo.Version
+        if ($env:BUILD_SOURCEVERSION -notmatch '^[0-9a-fA-F]{40}$') { throw 'CI requires a full source SHA.' }
+        $results = Join-Path $env:BUILD_ARTIFACTSTAGINGDIRECTORY 'test-results'
+        if (Test-Path -LiteralPath $results) { Remove-Item -LiteralPath $results -Recurse -Force }
+        ./scripts/Build-DeployPackage.ps1 -Version $version -CommitSha $env:BUILD_SOURCEVERSION `
+          -Configuration $env:APP_CONFIGURATION -TestResultsDirectory $results -SkipTests:($env:SKIP_TESTS -eq 'True')
+        $packageName = "contoso-eshop-$version.zip"
+        $package = Get-Item -LiteralPath (Join-Path 'dist' $packageName)
+        $built = Get-Content -LiteralPath 'dist/package-manifest.json' -Raw | ConvertFrom-Json
+        if ($built.version -cne $version -or $built.commitSha -ine $env:BUILD_SOURCEVERSION) {
+          throw 'The package manifest does not match this CI run.'
+        }
+        $drop = Join-Path $env:BUILD_ARTIFACTSTAGINGDIRECTORY 'drop'
+        if (Test-Path -LiteralPath $drop) { Remove-Item -LiteralPath $drop -Recurse -Force }
+        New-Item -ItemType Directory -Path $drop -Force | Out-Null
+        Copy-Item -LiteralPath $package.FullName -Destination (Join-Path $drop $packageName)
+        Copy-Item -LiteralPath 'dist/package-manifest.json' -Destination (Join-Path $drop 'package-manifest.json')
+        @{
+          version = $version
+          sourceSha = $env:BUILD_SOURCEVERSION
+          package = $packageName
+          sha256 = (Get-FileHash -LiteralPath $package.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+        } | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $drop 'manifest.json') -Encoding utf8
+
+  - task: PublishTestResults@2
+    displayName: Publish eShop tests
+    condition: and(always(), ne('${{ parameters.skipTests }}', true))
+    inputs:
+      testResultsFormat: VSTest
+      testResultsFiles: $(Build.ArtifactStagingDirectory)/test-results/**/*.trx
+      failTaskOnFailedTests: true
+
+  - task: PublishPipelineArtifact@1
+    displayName: Publish immutable ZIP and manifest
+    inputs:
+      targetPath: $(Build.ArtifactStagingDirectory)/drop
+      artifact: drop

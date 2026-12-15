@@ -1,66 +1,149 @@
-# M02/M04 選用附錄。只手動執行。deployment 與 container 名稱要和 infra/k8s 一致。
+# Manual appendix. Record the current deployment revision and baseline SHA before deploying.
 trigger: none
 pr: none
 
-pool:
-  vmImage: ubuntu-latest
-
 parameters:
   - name: azureServiceConnection
-    displayName: Azure service connection
     type: string
     default: <azure-service-connection>
   - name: resourceGroup
-    displayName: Resource group
     type: string
     default: <resource-group>
   - name: aksName
-    displayName: AKS cluster name
     type: string
     default: <aks-name>
-  - name: image
-    displayName: Full image reference
+  - name: aksBaseUrl
     type: string
-    default: <registry>/<repository>:<sha>
+    default: <https://aks-app-url>
+  - name: image
+    displayName: Image by immutable digest
+    type: string
+    default: <registry>/<repository>@sha256:<digest>
+  - name: expectedCandidateSha
+    type: string
+    default: <candidate-sha>
+  - name: expectedBaselineSha
+    type: string
+    default: <baseline-sha>
+  - name: previousRevision
+    displayName: Recorded prior rollout revision
+    type: string
+    default: <previous-revision>
   - name: deploymentName
-    displayName: Kubernetes deployment name
     type: string
     default: northwind-orderops
   - name: containerName
-    displayName: Container name
     type: string
     default: web
+  - name: namespace
+    type: string
+    default: default
+  - name: action
+    type: string
+    default: deploy
+    values:
+      - deploy
+      - rollback
+  - name: agentPool
+    type: string
+    default: AZ400-SelfHosted-Sandbox
 
 stages:
   - stage: Deploy
-    displayName: Deploy to AKS
+    displayName: AKS deploy or rollback
+    pool:
+      ${{ if eq(parameters.agentPool, 'Hosted') }}:
+        vmImage: ubuntu-latest
+      ${{ else }}:
+        name: ${{ parameters.agentPool }}
+        demands:
+          - Agent.OS -equals Linux
     jobs:
       - deployment: DeployAks
-        displayName: Apply and roll image
+        displayName: Apply or restore a revision
         environment: aks
         strategy:
           runOnce:
             deploy:
               steps:
                 - checkout: self
+                - download: none
                 - task: AzureCLI@2
-                  displayName: Apply manifests and set image
+                  displayName: Deploy or roll back AKS
+                  env:
+                    RESOURCE_GROUP: ${{ parameters.resourceGroup }}
+                    AKS_NAME: ${{ parameters.aksName }}
+                    AKS_BASE_URL: ${{ parameters.aksBaseUrl }}
+                    IMAGE: ${{ parameters.image }}
+                    CANDIDATE_SHA: ${{ parameters.expectedCandidateSha }}
+                    BASELINE_SHA: ${{ parameters.expectedBaselineSha }}
+                    PRIOR_REVISION: ${{ parameters.previousRevision }}
+                    DEPLOYMENT_NAME: ${{ parameters.deploymentName }}
+                    CONTAINER_NAME: ${{ parameters.containerName }}
+                    K8S_NAMESPACE: ${{ parameters.namespace }}
+                    ACTION: ${{ parameters.action }}
                   inputs:
                     azureSubscription: ${{ parameters.azureServiceConnection }}
                     scriptType: pscore
                     scriptLocation: inlineScript
                     inlineScript: |
-                      if ('${{ parameters.aksName }}' -like '<*' -or '${{ parameters.image }}' -like '<*') {
-                        throw "Replace aksName and image in the Run dialog."
+                      $ErrorActionPreference = 'Stop'
+                      foreach ($value in @($env:RESOURCE_GROUP, $env:AKS_NAME, $env:AKS_BASE_URL, $env:K8S_NAMESPACE)) {
+                        if ([string]::IsNullOrWhiteSpace($value) -or $value -match '[<>]') { throw 'Set the AKS resource and application URL.' }
                       }
-                      az aks get-credentials --resource-group '${{ parameters.resourceGroup }}' --name '${{ parameters.aksName }}' --overwrite-existing
-                      if ($LASTEXITCODE -ne 0) { throw "az aks get-credentials failed." }
-                      kubectl apply -k infra/k8s
-                      if ($LASTEXITCODE -ne 0) { throw "kubectl apply failed." }
-                      kubectl set image deployment/${{ parameters.deploymentName }} ${{ parameters.containerName }}=${{ parameters.image }}
-                      if ($LASTEXITCODE -ne 0) {
-                        kubectl get deploy -o wide
-                        throw "kubectl set image failed. Match the names in infra/k8s."
+                      if ($env:PRIOR_REVISION -notmatch '^[1-9]\d*$' -or $env:BASELINE_SHA -notmatch '^[0-9a-fA-F]{40}$') {
+                        throw 'Record a positive previous revision and the full baseline SHA.'
                       }
-                      kubectl rollout status deployment/${{ parameters.deploymentName }} --timeout=180s
-                      if ($LASTEXITCODE -ne 0) { throw "Rollout did not become ready." }
+                      if ($env:DEPLOYMENT_NAME -ne 'northwind-orderops' -or $env:CONTAINER_NAME -ne 'web') {
+                        throw 'The supplied deployment and container must match infra/k8s (northwind-orderops, web).'
+                      }
+                      if ($env:ACTION -eq 'deploy' -and (
+                          $env:IMAGE -notmatch '^[A-Za-z0-9._:/-]+@sha256:[0-9a-f]{64}$' -or
+                          $env:CANDIDATE_SHA -notmatch '^[0-9a-fA-F]{40}$')) {
+                        throw 'Deploy requires an immutable image digest and full candidate source SHA.'
+                      }
+                      if (-not (Get-Command kubectl -ErrorAction SilentlyContinue)) {
+                        throw 'kubectl is required on the selected agent.'
+                      }
+                      if ($env:ACTION -eq 'deploy') {
+                        if (-not (Get-Command kustomize -ErrorAction SilentlyContinue)) { throw 'kustomize is required for deploy.' }
+                      }
+                      $id = [guid]::NewGuid().ToString('N')
+                      $work = Join-Path $env:AGENT_TEMPDIRECTORY "aks-$id"
+                      $oldKubeconfig = $env:KUBECONFIG
+                      New-Item -ItemType Directory -Path $work | Out-Null
+                      $env:KUBECONFIG = Join-Path $work 'kubeconfig'
+                      try {
+                        az aks get-credentials --resource-group $env:RESOURCE_GROUP --name $env:AKS_NAME --file $env:KUBECONFIG
+                        if ($LASTEXITCODE -ne 0) { throw 'az aks get-credentials failed.' }
+                        if ($env:ACTION -eq 'deploy') {
+                          $deploymentJson = kubectl get deployment $env:DEPLOYMENT_NAME --namespace $env:K8S_NAMESPACE -o json
+                          if ($LASTEXITCODE -ne 0) { throw 'Record an existing deployment revision before this demo.' }
+                          $deployment = $deploymentJson | ConvertFrom-Json
+                          $current = $deployment.metadata.annotations.'deployment.kubernetes.io/revision'
+                          if ([string]$current -ne $env:PRIOR_REVISION) { throw "Recorded revision $env:PRIOR_REVISION differs from current revision $current." }
+                          ./scripts/Assert-DemoInfo.ps1 -BaseUrl $env:AKS_BASE_URL -ExpectedSha $env:BASELINE_SHA | Out-Null
+                          Copy-Item -LiteralPath 'infra/k8s' -Destination (Join-Path $work 'k8s') -Recurse
+                          Push-Location (Join-Path $work 'k8s')
+                          try {
+                            kustomize edit set image "northwind-orderops=$env:IMAGE"
+                            if ($LASTEXITCODE -ne 0) { throw 'kustomize could not set the image digest.' }
+                          }
+                          finally { Pop-Location }
+                          kubectl apply -k (Join-Path $work 'k8s') --namespace $env:K8S_NAMESPACE
+                          if ($LASTEXITCODE -ne 0) { throw 'kubectl apply failed.' }
+                          $expected = $env:CANDIDATE_SHA
+                        }
+                        else {
+                          kubectl rollout undo "deployment/$env:DEPLOYMENT_NAME" --namespace $env:K8S_NAMESPACE "--to-revision=$env:PRIOR_REVISION"
+                          if ($LASTEXITCODE -ne 0) { throw 'kubectl rollout undo failed.' }
+                          $expected = $env:BASELINE_SHA
+                        }
+                        kubectl rollout status "deployment/$env:DEPLOYMENT_NAME" --namespace $env:K8S_NAMESPACE --timeout=180s
+                        if ($LASTEXITCODE -ne 0) { throw 'AKS rollout did not become ready.' }
+                        ./scripts/Assert-DemoInfo.ps1 -BaseUrl $env:AKS_BASE_URL -ExpectedSha $expected | Out-Null
+                      }
+                      finally {
+                        $env:KUBECONFIG = $oldKubeconfig
+                        Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue
+                      }

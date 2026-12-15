@@ -1,0 +1,177 @@
+# M03/M04: select a successful 01-ci-build-test run, deploy its ZIP, then approve and swap.
+# Configure production Environment approvals and branch control in Azure DevOps before the demo;
+# YAML does not create checks. Rollback uses an unprotected slot-rollback Environment.
+trigger: none
+pr: none
+
+parameters:
+  - name: azureServiceConnection
+    type: string
+    default: <azure-service-connection>
+  - name: resourceGroup
+    type: string
+    default: <resource-group>
+  - name: webAppName
+    type: string
+    default: <webapp-name>
+  - name: expectedRollbackSha
+    displayName: Previous production SHA (required for rollback)
+    type: string
+    default: <previous-production-sha>
+  - name: action
+    type: string
+    default: deploy
+    values:
+      - deploy
+      - rollback
+  - name: agentPool
+    type: string
+    default: AZ400-SelfHosted-Sandbox
+
+resources:
+  pipelines:
+    - pipeline: ciBuild
+      source: 01-ci-build-test
+      trigger: none
+
+stages:
+  - stage: DeployStaging
+    pool:
+      ${{ if eq(parameters.agentPool, 'Hosted') }}:
+        vmImage: ubuntu-latest
+      ${{ else }}:
+        name: ${{ parameters.agentPool }}
+        demands:
+          - Agent.OS -equals Linux
+    displayName: Deploy staging slot
+    condition: eq('${{ parameters.action }}', 'deploy')
+    jobs:
+      - deployment: DeployStaging
+        displayName: Deploy staging
+        environment: staging
+        strategy:
+          runOnce:
+            deploy:
+              steps:
+                - checkout: self
+                - download: none
+                - template: templates/clean-ci-artifact.yml
+                - download: ciBuild
+                  artifact: drop
+                - template: templates/verify-ci-artifact.yml
+                - template: templates/deploy-webapp-slot.yml
+                  parameters:
+                    azureServiceConnection: ${{ parameters.azureServiceConnection }}
+                    resourceGroup: ${{ parameters.resourceGroup }}
+                    webAppName: ${{ parameters.webAppName }}
+                    slotName: staging
+                    packagePath: $(CiPackage)
+                    expectedVersion: $(CiVersion)
+                    expectedSha: $(resources.pipeline.ciBuild.sourceCommit)
+                    strictIdentity: true
+
+  - stage: PromoteProduction
+    pool:
+      ${{ if eq(parameters.agentPool, 'Hosted') }}:
+        vmImage: ubuntu-latest
+      ${{ else }}:
+        name: ${{ parameters.agentPool }}
+        demands:
+          - Agent.OS -equals Linux
+    displayName: Approve and swap
+    dependsOn: DeployStaging
+    condition: and(succeeded(), eq('${{ parameters.action }}', 'deploy'))
+    jobs:
+      - deployment: PromoteProduction
+        displayName: Swap into production
+        environment: production
+        strategy:
+          runOnce:
+            deploy:
+              steps:
+                - checkout: self
+                - download: none
+                - template: templates/clean-ci-artifact.yml
+                - download: ciBuild
+                  artifact: drop
+                - template: templates/verify-ci-artifact.yml
+                - template: templates/smoke-test.yml
+                  parameters:
+                    azureServiceConnection: ${{ parameters.azureServiceConnection }}
+                    resourceGroup: ${{ parameters.resourceGroup }}
+                    webAppName: ${{ parameters.webAppName }}
+                    slotName: staging
+                    expectedVersion: $(CiVersion)
+                    expectedSha: $(resources.pipeline.ciBuild.sourceCommit)
+                    strictIdentity: true
+                - task: AzureCLI@2
+                  displayName: Swap staging into production
+                  env:
+                    RESOURCE_GROUP: ${{ parameters.resourceGroup }}
+                    WEB_APP_NAME: ${{ parameters.webAppName }}
+                  inputs:
+                    azureSubscription: ${{ parameters.azureServiceConnection }}
+                    scriptType: pscore
+                    scriptLocation: inlineScript
+                    inlineScript: |
+                      az webapp deployment slot swap --resource-group $env:RESOURCE_GROUP `
+                        --name $env:WEB_APP_NAME --slot staging --target-slot production
+                      if ($LASTEXITCODE -ne 0) { throw 'Slot swap failed.' }
+                - template: templates/smoke-test.yml
+                  parameters:
+                    azureServiceConnection: ${{ parameters.azureServiceConnection }}
+                    resourceGroup: ${{ parameters.resourceGroup }}
+                    webAppName: ${{ parameters.webAppName }}
+                    expectedVersion: $(CiVersion)
+                    expectedSha: $(resources.pipeline.ciBuild.sourceCommit)
+                    strictIdentity: true
+
+  - stage: Rollback
+    pool:
+      ${{ if eq(parameters.agentPool, 'Hosted') }}:
+        vmImage: ubuntu-latest
+      ${{ else }}:
+        name: ${{ parameters.agentPool }}
+        demands:
+          - Agent.OS -equals Linux
+    displayName: Swap back
+    dependsOn: []
+    condition: eq('${{ parameters.action }}', 'rollback')
+    jobs:
+      - deployment: Rollback
+        displayName: Restore previous production
+        environment: slot-rollback
+        strategy:
+          runOnce:
+            deploy:
+              steps:
+                - checkout: self
+                - download: none
+                - template: templates/smoke-test.yml
+                  parameters:
+                    azureServiceConnection: ${{ parameters.azureServiceConnection }}
+                    resourceGroup: ${{ parameters.resourceGroup }}
+                    webAppName: ${{ parameters.webAppName }}
+                    slotName: staging
+                    expectedSha: ${{ parameters.expectedRollbackSha }}
+                    strictIdentity: true
+                - task: AzureCLI@2
+                  displayName: Swap back to baseline
+                  env:
+                    RESOURCE_GROUP: ${{ parameters.resourceGroup }}
+                    WEB_APP_NAME: ${{ parameters.webAppName }}
+                  inputs:
+                    azureSubscription: ${{ parameters.azureServiceConnection }}
+                    scriptType: pscore
+                    scriptLocation: inlineScript
+                    inlineScript: |
+                      az webapp deployment slot swap --resource-group $env:RESOURCE_GROUP `
+                        --name $env:WEB_APP_NAME --slot staging --target-slot production
+                      if ($LASTEXITCODE -ne 0) { throw 'Rollback swap failed.' }
+                - template: templates/smoke-test.yml
+                  parameters:
+                    azureServiceConnection: ${{ parameters.azureServiceConnection }}
+                    resourceGroup: ${{ parameters.resourceGroup }}
+                    webAppName: ${{ parameters.webAppName }}
+                    expectedSha: ${{ parameters.expectedRollbackSha }}
+                    strictIdentity: true

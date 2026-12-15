@@ -139,6 +139,21 @@ public partial class OrderFlowTests
     }
 
     [Fact]
+    public async Task Disabled_express_checkout_retains_legacy_binding_error_ordering()
+    {
+        await using var factory = new OrderOpsFactory();
+        using var client = factory.CreateAppClient("alice");
+        var form = await client.PageAsync("/orders/new");
+        var invalid = form.Find("[data-grid-row][data-sku=VLV-400] [data-qty]").GetAttribute("name")!;
+        var valid = form.Find("[data-grid-row][data-sku=SNS-110] [data-qty]").GetAttribute("name")!;
+
+        using var response = await client.SubmitAsync(form, "form[data-order-form=express]", (invalid, "not-a-number"), (valid, "2"));
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        Assert.Equal([$"{FirstNewOrder}.json"], StoredOrders(factory));
+    }
+
+    [Fact]
     public async Task A_form_with_mistakes_comes_back_with_the_errors_and_what_was_typed_and_stores_nothing()
     {
         await using var factory = new OrderOpsFactory();

@@ -1,13 +1,19 @@
 @model CatalogIndexViewModel
 @{
     ViewData["Title"] = "Catalog";
+    var paging = new PaginationViewModel(Model.Page.Page, Model.Page.PageSize, Model.Page.TotalPages, "/catalog", new Dictionary<string, string?>
+    {
+        ["q"] = Model.Query,
+        ["category"] = Model.Category,
+        ["inStock"] = Model.InStockOnly ? "true" : null,
+    });
 }
 
 <header class="page-head">
     <div>
         <p class="eyebrow">Catalog</p>
         <h1>Industrial parts</h1>
-        <p class="lead">Valves, sensors, pumps, bearings and motion control: @Display.Plural(Model.Items.Count, "part") match@(Model.Items.Count == 1 ? "es" : "") your filters.</p>
+        <p class="lead" data-match-count>Valves, sensors, pumps, bearings and motion control: @Display.Plural(Model.Page.TotalCount, "part") match@(Model.Page.TotalCount == 1 ? "es" : "") your filters.</p>
     </div>
     @if (Model.Express)
     {
@@ -16,6 +22,7 @@
 </header>
 
 <form method="get" action="/catalog" class="filters" role="search">
+    <input type="hidden" name="pageSize" value="@Model.Page.PageSize" />
     <label class="field field--grow">
         <span>Search</span>
         <input type="search" name="q" value="@Model.Query" placeholder="Name, SKU or description" autocomplete="off" />
@@ -35,7 +42,7 @@
     <a class="btn btn--ghost" href="/catalog">Reset</a>
 </form>
 
-@if (Model.Items.Count == 0)
+@if (Model.Page.Items.Count == 0)
 {
     <div class="empty">
         <p><strong>No parts match.</strong></p>
@@ -45,7 +52,7 @@
 else
 {
     <ul class="product-grid" data-product-grid>
-        @foreach (var item in Model.Items)
+        @foreach (var item in Model.Page.Items)
         {
             <li class="product" data-sku="@item.Sku">
                 <a class="product__image" href="/catalog/@Uri.EscapeDataString(item.Sku)" tabindex="-1" aria-hidden="true">
@@ -74,3 +81,4 @@ else
         }
     </ul>
 }
+<partial name="_Pagination" model="paging" />

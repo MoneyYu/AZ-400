@@ -132,6 +132,21 @@ public class PageSmokeTests(OrderOpsFactory app) : IClassFixture<OrderOpsFactory
     }
 
     [Fact]
+    public async Task The_release_announcement_is_visible_with_version_and_commit_even_when_flags_are_off()
+    {
+        await using var factory = new OrderOpsFactory(new FactoryOptions { Flags = new TestFlags(Bulk: false, Express: false, DarkLaunch: false) });
+        using var client = factory.CreateAppClient();
+        var build = factory.Service<BuildInfo>();
+
+        var page = await client.PageAsync("/");
+
+        var banner = page.TextOf("[data-release-announcement]");
+        Assert.Contains("Q4 Release Announcement", banner);
+        Assert.Contains("v" + build.Version, banner);
+        Assert.Contains(build.GitShaShort, banner);
+    }
+
+    [Fact]
     public async Task The_dashboard_counts_every_low_part_while_the_stock_watch_lists_only_the_first_few()
     {
         var parts = Enumerable.Range(1, 7).Select(n => $$"""

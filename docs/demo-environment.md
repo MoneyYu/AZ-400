@@ -6,6 +6,13 @@ tags: AZ-400, Trainer, Demo
 
 > **Trainer-only.** This document is the primary English version.
 > [Traditional Chinese](demo-environment.zh-TW.md)
+>
+> **Dual-track classroom guide:** Use the [end-to-end walkthrough](e2e-demo-walkthrough.md)
+> ([Traditional Chinese](e2e-demo-walkthrough.zh-TW.md)) for Track A Northwind OrderOps and
+> [Track B Contoso eShop](../DEMO/ESHOP/). It uses
+> [`DEMO\ADO-AUTOMATION\`](../DEMO/ADO-AUTOMATION/) for 300-item Azure DevOps provisioning and
+> the `wslc`-first self-hosted sandbox agent kit. This runbook remains the Track A operational
+> reference.
 
 ## Purpose
 
@@ -25,11 +32,17 @@ The demo is designed around visible classroom evidence:
 The application remains intentionally self-contained so the complete demo can be exported into a
 clean class repository with `DEMO\APP\scripts\Export-ClassDemoRepo.ps1`.
 
-Path convention: examples in this runbook start from the `MoneyYu/AZ-400` repository root. In an
+Path convention: examples in this runbook start from the course `AZ-400` repository root. In an
 exported class repository, replace `DEMO\APP\` with `.\` (for example, use
 `.\scripts\Generate-DemoData.ps1`) and continue using the class repository's root `TERRAFORM\`.
 
 ## Demo architecture
+
+For the Azure DevOps/CD overview from Boards through CI, package publication, deployment, and
+feedback, follow the [dual-track end-to-end walkthrough](e2e-demo-walkthrough.md). Its
+[`DEMO\ADO-AUTOMATION\`](../DEMO/ADO-AUTOMATION/) toolkit provisions the 300-item classroom backlog
+and `wslc`-first self-hosted sandbox agent environment, while
+[`DEMO\ESHOP\`](../DEMO/ESHOP/) supplies the Contoso eShop Track B application.
 
 ```mermaid
 flowchart LR
@@ -58,17 +71,17 @@ flowchart LR
     ALERT --> P
 ```
 
-## Why Northwind OrderOps instead of `MoneyYu/SimpleWeb`
+## Why Northwind OrderOps instead of `SimpleWeb`
 
 | Demo need | `SimpleWeb` limitation | Northwind OrderOps replacement |
 | --- | --- | --- |
-| Business realism | Welcome page, time, and host name | 12 industrial products, 15 historical orders, invoices, and inspection images |
+| Business realism | Welcome page, time, and host name | 120 industrial products, 240 sample orders, invoices, and inspection images |
 | State and scale | Upload modifies `appsettings.json` at runtime | App-data records live in Table Storage and `App_Data\` local mode |
 | Feature flags | Pipeline prints simulated success messages | Real App Configuration flags visibly change discounts and checkout UI |
 | Observability | Configuration keys are inconsistent | OpenTelemetry metrics, traces, Application Map, Live Metrics, KQL, and alerts |
 | Package management | No shared package project | `Northwind.Pricing` publishes to GitHub Packages and Azure Artifacts |
 | Release patterns | Hard-coded endpoints and fragmented examples | One artifact flow supports slots, swap, canary routing, smoke tests, and rollback |
-| IaC reliability | Older providers and `timestamp()`-based naming drift | `azurerm ~> 4.0` stack modeled after `MoneyYu/AZ-104/TERRAFORM` |
+| IaC reliability | Older providers and `timestamp()`-based naming drift | `azurerm ~> 4.0` stack modeled after the AZ-104 reference `TERRAFORM\` layout |
 | Work tracking | No seed backlog | GitHub Projects V2 and Azure Boards seed scripts |
 | Zero downtime | Long-running script targets a personal URL | Parameterized traffic script reports slot/version/SHA and error rate |
 | Clean repository | Historical and active demos are mixed | Old assets are preserved under root `legacy\`; active demo is `DEMO\APP\` |
@@ -78,19 +91,22 @@ flowchart LR
 `DEMO\APP\sample-data\` is the single source of truth for the local application and the Terraform
 data-plane scripts:
 
-- `seed-catalog.json`: 12 industrial component SKUs with price, stock, and reorder information;
-- `seed-orders.json`: 15 historical orders with line items, totals, customers, and attachments;
+- `seed-catalog.json`: 120 industrial component SKUs with price, stock, and reorder information;
+- `seed-orders.json`: 240 sample orders with line items, totals, customers, and attachments;
 - `backlog-seed.json`: 2 Epics, 4 Features, and 10 Stories, including technical debt and a good first
   issue;
 - `attachments\`: 3 fictional invoice PDFs and 3 product-inspection PNGs.
 
 All names, customers, addresses, invoices, identifiers, and order data are fictional and intended
 only for the classroom demonstration.
+The first 12 products and 15 orders remain the original canonical fixtures. The offline
+PowerShell 7 generator and read-only validation commands are documented in
+`DEMO\APP\sample-data\README.md`.
 
 ## Deploying the backup environment
 
 Use `TERRAFORM\` as the trainer backup/fallback. It follows the familiar shape used by
-`MoneyYu/AZ-104/TERRAFORM`.
+the AZ-104 reference `TERRAFORM\` layout.
 
 ```powershell
 az login

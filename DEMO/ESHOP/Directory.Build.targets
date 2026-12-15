@@ -1,0 +1,10 @@
+<Project>
+  <ItemGroup Condition="'$(UseNuGetCorePackage)' == 'true' and ('$(MSBuildProjectName)' == 'Contoso.eShop.Web' or '$(MSBuildProjectName)' == 'Contoso.eShop.Infrastructure')">
+    <ProjectReference Remove="..\Contoso.eShop.Core\Contoso.eShop.Core.csproj" />
+    <PackageReference Include="Contoso.eShop.Core" Version="[$(CorePackageVersion)]" />
+  </ItemGroup>
+
+  <ItemGroup Condition="'$(UseNuGetCorePackage)' == 'true' and '$(MSBuildProjectName)' == 'Contoso.eShop.Web'">
+    <AssemblyMetadata Include="PricingSource" Value="NuGet package" />
+  </ItemGroup>
+</Project>

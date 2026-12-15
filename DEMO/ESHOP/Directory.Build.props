@@ -1,0 +1,26 @@
+<Project>
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <LangVersion>latest</LangVersion>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <WarningsAsErrors>$(WarningsAsErrors);nullable</WarningsAsErrors>
+    <AnalysisLevel>latest</AnalysisLevel>
+    <Product>Contoso eShop</Product>
+    <Company>Contoso (classroom demo)</Company>
+    <VersionPrefix Condition="'$(VersionPrefix)' == ''">1.0.0</VersionPrefix>
+  </PropertyGroup>
+
+  <PropertyGroup>
+    <SourceRevisionId Condition="'$(SourceRevisionId)' == '' and '$(GitCommitSha)' != ''">$(GitCommitSha)</SourceRevisionId>
+    <SourceRevisionId Condition="'$(SourceRevisionId)' == '' and '$(GITHUB_SHA)' != ''">$(GITHUB_SHA)</SourceRevisionId>
+    <SourceRevisionId Condition="'$(SourceRevisionId)' == '' and '$(BUILD_SOURCEVERSION)' != ''">$(BUILD_SOURCEVERSION)</SourceRevisionId>
+    <IncludeSourceRevisionInInformationalVersion>true</IncludeSourceRevisionInInformationalVersion>
+    <Deterministic>true</Deterministic>
+    <ContinuousIntegrationBuild Condition="'$(ContinuousIntegrationBuild)' == '' and ('$(GITHUB_ACTIONS)' == 'true' or '$(TF_BUILD)' == 'True')">true</ContinuousIntegrationBuild>
+    <PublishRepositoryUrl>true</PublishRepositoryUrl>
+    <EmbedUntrackedSources>true</EmbedUntrackedSources>
+    <UseNuGetCorePackage Condition="'$(UseNuGetCorePackage)' == ''">false</UseNuGetCorePackage>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+</Project>

@@ -1,0 +1,76 @@
+@model BasketPage
+@using System.Globalization
+@{
+    ViewData["Title"] = "Basket";
+}
+<section class="page-heading"><div><p class="eyebrow">Your selection</p><h1>Basket</h1></div><a href="/Catalog">Continue shopping</a></section>
+@if (Model.FreeShippingBanner)
+{
+    <aside class="panel section-gap">
+        @if (Model.Quote.Shipping == 0 && Model.Lines.Count > 0)
+        {
+            <strong>Free shipping unlocked.</strong>
+        }
+        else
+        {
+            <strong>Free shipping on orders of $150 or more after discounts.</strong>
+        }
+    </aside>
+}
+@if (TempData["BasketError"] is string error)
+{
+    <p class="validation">@error</p>
+}
+@if (Model.Lines.Count == 0)
+{
+    <p class="panel">Your basket is empty.</p>
+}
+else
+{
+    <div class="table-wrap panel section-gap">
+        <table>
+            <thead><tr><th>Product</th><th>Unit price</th><th>Quantity</th><th>Line total</th><th></th></tr></thead>
+            <tbody>
+            @foreach (var line in Model.Lines)
+            {
+                <tr data-basket-sku="@line.Product.Sku" data-quantity="@line.Quantity">
+                    <td><a asp-controller="Catalog" asp-action="Details" asp-route-sku="@line.Product.Sku">@line.Product.Name</a><br /><span class="muted">@line.Product.Sku</span></td>
+                    <td>@line.Product.UnitPrice.ToString("C")</td>
+                    <td>
+                        <form action="/Basket/Update" method="post" asp-antiforgery="false" data-update-sku="@line.Product.Sku">
+                            @Html.AntiForgeryToken()
+                            <input type="hidden" name="sku" value="@line.Product.Sku" />
+                            <input aria-label="Quantity for @line.Product.Name" type="number" name="quantity" value="@line.Quantity" min="0" max="99" />
+                            <button type="submit" class="button secondary">Update</button>
+                        </form>
+                    </td>
+                    <td>@line.LineTotal.ToString("C")</td>
+                    <td>
+                        <form action="/Basket/Remove" method="post" asp-antiforgery="false" data-remove-sku="@line.Product.Sku">
+                            @Html.AntiForgeryToken()
+                            <input type="hidden" name="sku" value="@line.Product.Sku" />
+                            <button class="button secondary" type="submit">Remove</button>
+                        </form>
+                    </td>
+                </tr>
+            }
+            </tbody>
+        </table>
+    </div>
+}
+<section class="panel section-gap">
+    <form id="promo-form" action="/Basket/Promo" method="post" asp-antiforgery="false" class="filters">
+        @Html.AntiForgeryToken()
+        <label>Promo code <input name="code" value="@Model.PromoCode" maxlength="32" placeholder="FREESHIP10" /></label>
+        <button type="submit" class="button secondary">Apply code</button>
+    </form>
+    @if (Model.FlashSaleDiscount) { <p>Flash sale: 10% off. This offer does not stack with the promo code.</p> }
+    <div class="totals">
+        <div><span>Subtotal</span><span>@Model.Quote.Subtotal.ToString("C")</span></div>
+        <div data-discount="@Model.Quote.Discount.ToString("F2", CultureInfo.InvariantCulture)"><span>Discount</span><span>−@Model.Quote.Discount.ToString("C")</span></div>
+        <div><span>Tax</span><span>@Model.Quote.Tax.ToString("C")</span></div>
+        <div data-shipping="@Model.Quote.Shipping.ToString("F2", CultureInfo.InvariantCulture)"><span>Shipping</span><span>@Model.Quote.Shipping.ToString("C")</span></div>
+        <div class="grand-total" data-total="@Model.Quote.Total.ToString("F2", CultureInfo.InvariantCulture)"><span>Total</span><span>@Model.Quote.Total.ToString("C")</span></div>
+        @if (Model.Lines.Count > 0) { <a class="button" href="/Checkout">Continue to checkout</a> }
+    </div>
+</section>

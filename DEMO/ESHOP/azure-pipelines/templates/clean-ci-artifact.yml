@@ -1,0 +1,4 @@
+steps:
+  - pwsh: |
+      ./scripts/Clear-CiArtifact.ps1 -Workspace $env:PIPELINE_WORKSPACE
+    displayName: Clean selected CI artifact destination

@@ -24,7 +24,7 @@
     "storyPoints": null,
     "priority": "High",
     "acceptanceCriteria": [
-      "The catalog lists 12 parts with SKU, category, unit price, and stock status.",
+      "The catalog lists 120 parts with SKU, category, unit price, and stock status.",
       "Parts with and without inspection images remain distinguishable and readable."
     ],
     "linkedDemoPath": "DEMO\\APP\\sample-data\\seed-catalog.json"
@@ -174,7 +174,7 @@
     "storyPoints": 5,
     "priority": "High",
     "acceptanceCriteria": [
-      "The three seed files parse and the gate accepts 12 catalog items, 15 orders, and a backlog of 2 epics, 4 features, and 10 stories.",
+      "The three seed files parse and the gate accepts 120 catalog items, 240 orders, and a backlog of 2 epics, 4 features, and 10 stories.",
       "An unknown order line SKU or backlog parent fails the job and identifies the affected record."
     ],
     "linkedDemoPath": "DEMO\\APP\\sample-data\\backlog-seed.json"
@@ -219,7 +219,7 @@
     "storyPoints": 3,
     "priority": "Medium",
     "acceptanceCriteria": [
-      "A clean staging import yields 12 catalog parts and 15 orders.",
+      "A clean staging import yields 120 catalog parts and 240 orders.",
       "The check opens ORD-NW-2026-0104 and verifies that its invoice download returns a PDF."
     ],
     "linkedDemoPath": "DEMO\\APP\\sample-data\\attachments\\INV-NW-2026-0103.pdf"
